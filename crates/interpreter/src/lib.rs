@@ -3,6 +3,10 @@
 //! Interpreter is part of the project that executes EVM instructions.
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 #![cfg_attr(not(feature = "std"), no_std)]
+#![cfg_attr(
+    all(target_os = "zkvm", feature = "u256-sys"),
+    feature(asm_experimental_arch)
+)]
 
 #[cfg(not(feature = "std"))]
 extern crate alloc as std;
@@ -24,6 +28,9 @@ pub mod interpreter;
 pub mod interpreter_action;
 /// Type traits and definitions for interpreter customization.
 pub mod interpreter_types;
+/// 256-bit word operations as zkVM calls.
+#[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+pub mod u256_sys;
 
 // Reexport primary types.
 pub use context_interface::{

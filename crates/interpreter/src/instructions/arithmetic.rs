@@ -8,9 +8,17 @@ use primitives::U256;
 
 /// Implements the ADD instruction - adds two values from stack.
 pub fn add<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, WIRE>) {
-    //gas!(context.interpreter, gas::VERYLOW);
-    popn_top!([op1], op2, context.interpreter);
-    *op2 = op1.wrapping_add(*op2);
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    {
+        binop_sys!(context.interpreter, crate::u256_sys::ADD);
+        return;
+    }
+    #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
+    {
+        //gas!(context.interpreter, gas::VERYLOW);
+        popn_top!([op1], op2, context.interpreter);
+        *op2 = op1.wrapping_add(*op2);
+    }
 }
 
 /// Implements the MUL instruction - multiplies two values from stack.
@@ -22,9 +30,17 @@ pub fn mul<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H,
 
 /// Implements the SUB instruction - subtracts two values from stack.
 pub fn sub<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, WIRE>) {
-    //gas!(context.interpreter, gas::VERYLOW);
-    popn_top!([op1], op2, context.interpreter);
-    *op2 = op1.wrapping_sub(*op2);
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    {
+        binop_sys!(context.interpreter, crate::u256_sys::SUB);
+        return;
+    }
+    #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
+    {
+        //gas!(context.interpreter, gas::VERYLOW);
+        popn_top!([op1], op2, context.interpreter);
+        *op2 = op1.wrapping_sub(*op2);
+    }
 }
 
 /// Implements the DIV instruction - divides two values from stack.

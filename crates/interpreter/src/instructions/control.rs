@@ -86,13 +86,21 @@ pub(crate) fn push2_jump<WIRE: InterpreterTypes>(interpreter: &mut Interpreter<W
 /// `result` and returns `true`.  Returns `false`, having done nothing, for
 /// any other next opcode or when the push would overflow a full stack.
 #[inline(always)]
-pub(crate) fn cond_jump<WIRE: InterpreterTypes>(interpreter: &mut Interpreter<WIRE>, result: bool) -> bool {
+pub(crate) fn cond_jump<WIRE: InterpreterTypes>(
+    interpreter: &mut Interpreter<WIRE>,
+    result: bool,
+) -> bool {
     let bytes = interpreter.bytecode.read_slice(4);
-    if bytes[0] != opcode::PUSH2 || bytes[3] != opcode::JUMPI || interpreter.stack.len() >= STACK_LIMIT {
+    if bytes[0] != opcode::PUSH2
+        || bytes[3] != opcode::JUMPI
+        || interpreter.stack.len() >= STACK_LIMIT
+    {
         return false;
     }
     let target = ((bytes[1] as usize) << 8) | bytes[2] as usize;
-    if interpreter.gas.record_cost_unsafe(gas::VERYLOW) || interpreter.gas.record_cost_unsafe(gas::HIGH) {
+    if interpreter.gas.record_cost_unsafe(gas::VERYLOW)
+        || interpreter.gas.record_cost_unsafe(gas::HIGH)
+    {
         interpreter.halt_oog();
         return true;
     }
@@ -103,6 +111,16 @@ pub(crate) fn cond_jump<WIRE: InterpreterTypes>(interpreter: &mut Interpreter<WI
         interpreter.bytecode.relative_jump(4);
     }
     true
+}
+
+/// Whether [`cond_jump`] would take the fused branch for the opcodes that follow.
+#[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+#[inline(always)]
+pub(crate) fn cond_jump_follows<WIRE: InterpreterTypes>(
+    interpreter: &mut Interpreter<WIRE>,
+) -> bool {
+    let bytes = interpreter.bytecode.read_slice(4);
+    bytes[0] == opcode::PUSH2 && bytes[3] == opcode::JUMPI && interpreter.stack.len() < STACK_LIMIT
 }
 
 /// Internal helper function for jump operations.
@@ -215,7 +233,7 @@ mod tests {
         host::DummyHost,
         instructions::instruction_table,
         interpreter::{EthInterpreter, ExtBytecode, InputsImpl, SharedMemory},
-        Interpreter, InstructionResult,
+        InstructionResult, Interpreter,
     };
     use bytecode::Bytecode;
     use primitives::{hardfork::SpecId, Bytes, U256};
@@ -233,7 +251,11 @@ mod tests {
         let table = instruction_table::<EthInterpreter, DummyHost>();
         let action = interpreter.run_plain(&table, &mut DummyHost);
         let result = action.instruction_result().expect("the frame returned");
-        (result, gas_limit - interpreter.gas.remaining(), interpreter.stack.data().to_vec())
+        (
+            result,
+            gas_limit - interpreter.gas.remaining(),
+            interpreter.stack.data().to_vec(),
+        )
     }
 
     const U: fn(u64) -> U256 = U256::from;
@@ -242,7 +264,10 @@ mod tests {
     fn push2_jump_lands_past_the_jumpdest() {
         // PUSH2 5, JUMP, INVALID, JUMPDEST, PUSH1 1, STOP
         let code = [0x61, 0x00, 0x05, 0x56, 0xfe, 0x5b, 0x60, 0x01, 0x00];
-        assert_eq!(run(&code, 100), (InstructionResult::Stop, 3 + 8 + 1 + 3, vec![U(1)]));
+        assert_eq!(
+            run(&code, 100),
+            (InstructionResult::Stop, 3 + 8 + 1 + 3, vec![U(1)])
+        );
     }
 
     #[test]
@@ -250,7 +275,11 @@ mod tests {
         let code = [0x61, 0x00, 0x05, 0x56, 0xfe, 0x5b, 0x60, 0x01, 0x00];
         // 11 pays PUSH2 and JUMP but not the JUMPDEST, 14 not the PUSH1 after it
         for limit in [3, 10, 11, 12, 14] {
-            assert_eq!(run(&code, limit).0, InstructionResult::OutOfGas, "gas limit {limit}");
+            assert_eq!(
+                run(&code, limit).0,
+                InstructionResult::OutOfGas,
+                "gas limit {limit}"
+            );
             assert_eq!(run(&code, limit).1, limit, "gas limit {limit}");
         }
         assert_eq!(run(&code, 15).0, InstructionResult::Stop);
@@ -273,17 +302,28 @@ mod tests {
     fn push2_jumpi_not_taken_runs_on() {
         // PUSH1 0, PUSH2 7, JUMPI, STOP, JUMPDEST, STOP
         let code = [0x60, 0x00, 0x61, 0x00, 0x07, 0x57, 0x00, 0x5b, 0x00];
-        assert_eq!(run(&code, 100), (InstructionResult::Stop, 3 + 3 + 10, vec![]));
+        assert_eq!(
+            run(&code, 100),
+            (InstructionResult::Stop, 3 + 3 + 10, vec![])
+        );
         // a not-taken JUMPI does not check its target
         let code = [0x60, 0x00, 0x61, 0x00, 0x06, 0x57, 0x60, 0x02, 0x00];
-        assert_eq!(run(&code, 100), (InstructionResult::Stop, 3 + 3 + 10 + 3, vec![U(2)]));
+        assert_eq!(
+            run(&code, 100),
+            (InstructionResult::Stop, 3 + 3 + 10 + 3, vec![U(2)])
+        );
     }
 
     #[test]
     fn push2_jumpi_taken() {
         // PUSH1 1, PUSH2 8, JUMPI, INVALID, INVALID, JUMPDEST, PUSH1 2, STOP
-        let code = [0x60, 0x01, 0x61, 0x00, 0x08, 0x57, 0xfe, 0xfe, 0x5b, 0x60, 0x02, 0x00];
-        assert_eq!(run(&code, 100), (InstructionResult::Stop, 3 + 3 + 10 + 1 + 3, vec![U(2)]));
+        let code = [
+            0x60, 0x01, 0x61, 0x00, 0x08, 0x57, 0xfe, 0xfe, 0x5b, 0x60, 0x02, 0x00,
+        ];
+        assert_eq!(
+            run(&code, 100),
+            (InstructionResult::Stop, 3 + 3 + 10 + 1 + 3, vec![U(2)])
+        );
         assert_eq!(run(&code, 16).0, InstructionResult::OutOfGas);
         assert_eq!(run(&code, 15).0, InstructionResult::OutOfGas);
     }
@@ -298,45 +338,81 @@ mod tests {
     fn pc_after_a_folded_jumpdest() {
         // PUSH2 5, JUMP, INVALID, JUMPDEST, PC, STOP
         let code = [0x61, 0x00, 0x05, 0x56, 0xfe, 0x5b, 0x58, 0x00];
-        assert_eq!(run(&code, 100), (InstructionResult::Stop, 3 + 8 + 1 + 2, vec![U(6)]));
+        assert_eq!(
+            run(&code, 100),
+            (InstructionResult::Stop, 3 + 8 + 1 + 2, vec![U(6)])
+        );
     }
 
     #[test]
     fn computed_jumps_fold_too() {
         // PUSH1 4, JUMP, INVALID, JUMPDEST, STOP; PUSH1 1, PUSH1 6, JUMPI, ...
         let code = [0x60, 0x04, 0x56, 0xfe, 0x5b, 0x00];
-        assert_eq!(run(&code, 100), (InstructionResult::Stop, 3 + 8 + 1, vec![]));
+        assert_eq!(
+            run(&code, 100),
+            (InstructionResult::Stop, 3 + 8 + 1, vec![])
+        );
         let code = [0x60, 0x01, 0x60, 0x07, 0x57, 0xfe, 0xfe, 0x5b, 0x00];
-        assert_eq!(run(&code, 100), (InstructionResult::Stop, 3 + 3 + 10 + 1, vec![]));
+        assert_eq!(
+            run(&code, 100),
+            (InstructionResult::Stop, 3 + 3 + 10 + 1, vec![])
+        );
     }
 
     #[test]
     fn compare_push2_jumpi() {
         // PUSH1 0, ISZERO, PUSH2 9, JUMPI, INVALID, INVALID, JUMPDEST, PUSH1 7, STOP
-        let code = [0x60, 0x00, 0x15, 0x61, 0x00, 0x09, 0x57, 0xfe, 0xfe, 0x5b, 0x60, 0x07, 0x00];
-        assert_eq!(run(&code, 100), (InstructionResult::Stop, 3 + 3 + 3 + 10 + 1 + 3, vec![U(7)]));
+        let code = [
+            0x60, 0x00, 0x15, 0x61, 0x00, 0x09, 0x57, 0xfe, 0xfe, 0x5b, 0x60, 0x07, 0x00,
+        ];
+        assert_eq!(
+            run(&code, 100),
+            (InstructionResult::Stop, 3 + 3 + 3 + 10 + 1 + 3, vec![U(7)])
+        );
         // out of gas on the PUSH2 or the JUMPI or the JUMPDEST
         for limit in [6, 8, 9, 18, 19] {
-            assert_eq!(run(&code, limit).0, InstructionResult::OutOfGas, "gas limit {limit}");
+            assert_eq!(
+                run(&code, limit).0,
+                InstructionResult::OutOfGas,
+                "gas limit {limit}"
+            );
         }
         // not taken: ISZERO of 1 runs on past the JUMPI
         let code = [0x60, 0x01, 0x15, 0x61, 0x00, 0x09, 0x57, 0x60, 0x05, 0x00];
-        assert_eq!(run(&code, 100), (InstructionResult::Stop, 3 + 3 + 3 + 10 + 3, vec![U(5)]));
+        assert_eq!(
+            run(&code, 100),
+            (InstructionResult::Stop, 3 + 3 + 3 + 10 + 3, vec![U(5)])
+        );
         // EQ, LT and GT, taken and not, with the operands left below
-        for (op, a, b, taken) in [(0x14, 4, 4, true), (0x14, 4, 5, false), (0x10, 4, 5, true),
-                                  (0x10, 5, 4, false), (0x11, 5, 4, true), (0x11, 4, 5, false)] {
+        for (op, a, b, taken) in [
+            (0x14, 4, 4, true),
+            (0x14, 4, 5, false),
+            (0x10, 4, 5, true),
+            (0x10, 5, 4, false),
+            (0x11, 5, 4, true),
+            (0x11, 4, 5, false),
+        ] {
             // PUSH1 9, PUSH1 b, PUSH1 a, op, PUSH2 13, JUMPI, PUSH1 1, STOP, JUMPDEST, PUSH1 2, STOP
-            let code = [0x60, 0x09, 0x60, b, 0x60, a, op, 0x61, 0x00, 0x0e, 0x57, 0x60, 0x01, 0x00,
-                        0x5b, 0x60, 0x02, 0x00];
+            let code = [
+                0x60, 0x09, 0x60, b, 0x60, a, op, 0x61, 0x00, 0x0e, 0x57, 0x60, 0x01, 0x00, 0x5b,
+                0x60, 0x02, 0x00,
+            ];
             let (result, _, stack) = run(&code, 100);
             assert_eq!(result, InstructionResult::Stop);
-            assert_eq!(stack, vec![U(9), U(if taken { 2 } else { 1 })], "op {op:#x} {a} {b}");
+            assert_eq!(
+                stack,
+                vec![U(9), U(if taken { 2 } else { 1 })],
+                "op {op:#x} {a} {b}"
+            );
         }
         // a taken branch to a non-JUMPDEST halts
         let code = [0x60, 0x00, 0x15, 0x61, 0x00, 0x08, 0x57, 0x00, 0xfe];
         assert_eq!(run(&code, 100).0, InstructionResult::InvalidJump);
         // ISZERO on an empty stack still underflows
-        assert_eq!(run(&[0x15, 0x61, 0x00, 0x05, 0x57, 0x5b], 100).0, InstructionResult::StackUnderflow);
+        assert_eq!(
+            run(&[0x15, 0x61, 0x00, 0x05, 0x57, 0x5b], 100).0,
+            InstructionResult::StackUnderflow
+        );
         // a full stack leaves the PUSH2 to overflow
         let mut code = vec![0x5f; 1024];
         code.extend([0x15, 0x61, 0x04, 0x07, 0x57, 0x5b, 0x00]);
@@ -345,7 +421,10 @@ mod tests {
 
     #[test]
     fn push2_jump_on_a_full_stack_overflows() {
-        for (pushes, result) in [(1023, InstructionResult::Stop), (1024, InstructionResult::StackOverflow)] {
+        for (pushes, result) in [
+            (1023, InstructionResult::Stop),
+            (1024, InstructionResult::StackOverflow),
+        ] {
             let target = pushes + 4;
             let mut code = vec![0x5f; pushes];
             code.extend([0x61, (target >> 8) as u8, target as u8, 0x56, 0x5b, 0x00]);

@@ -8,26 +8,42 @@ use primitives::U256;
 
 /// Implements the LT instruction - less than comparison.
 pub fn lt<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, WIRE>) {
-    //gas!(context.interpreter, gas::VERYLOW);
-    popn_top!([op1], op2, context.interpreter);
-    let result = op1 < *op2;
-    if super::control::cond_jump(context.interpreter, result) {
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    {
+        cmp_sys!(context.interpreter, crate::u256_sys::LT);
         return;
     }
-    popn_top!([], op2, context.interpreter);
-    *op2 = U256::from(result);
+    #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
+    {
+        //gas!(context.interpreter, gas::VERYLOW);
+        popn_top!([op1], op2, context.interpreter);
+        let result = op1 < *op2;
+        if super::control::cond_jump(context.interpreter, result) {
+            return;
+        }
+        popn_top!([], op2, context.interpreter);
+        *op2 = U256::from(result);
+    }
 }
 
 /// Implements the GT instruction - greater than comparison.
 pub fn gt<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, WIRE>) {
-    //gas!(context.interpreter, gas::VERYLOW);
-    popn_top!([op1], op2, context.interpreter);
-    let result = op1 > *op2;
-    if super::control::cond_jump(context.interpreter, result) {
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    {
+        cmp_sys!(context.interpreter, crate::u256_sys::GT);
         return;
     }
-    popn_top!([], op2, context.interpreter);
-    *op2 = U256::from(result);
+    #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
+    {
+        //gas!(context.interpreter, gas::VERYLOW);
+        popn_top!([op1], op2, context.interpreter);
+        let result = op1 > *op2;
+        if super::control::cond_jump(context.interpreter, result) {
+            return;
+        }
+        popn_top!([], op2, context.interpreter);
+        *op2 = U256::from(result);
+    }
 }
 
 /// Implements the CLZ instruction - count leading zeros.
@@ -44,34 +60,58 @@ pub fn clz<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H,
 ///
 /// Signed less than comparison of two values from stack.
 pub fn slt<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, WIRE>) {
-    //gas!(context.interpreter, gas::VERYLOW);
-    popn_top!([op1], op2, context.interpreter);
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    {
+        binop_sys!(context.interpreter, crate::u256_sys::SLT);
+        return;
+    }
+    #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
+    {
+        //gas!(context.interpreter, gas::VERYLOW);
+        popn_top!([op1], op2, context.interpreter);
 
-    *op2 = U256::from(i256_cmp(&op1, op2) == Ordering::Less);
+        *op2 = U256::from(i256_cmp(&op1, op2) == Ordering::Less);
+    }
 }
 
 /// Implements the SGT instruction.
 ///
 /// Signed greater than comparison of two values from stack.
 pub fn sgt<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, WIRE>) {
-    //gas!(context.interpreter, gas::VERYLOW);
-    popn_top!([op1], op2, context.interpreter);
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    {
+        binop_sys!(context.interpreter, crate::u256_sys::SGT);
+        return;
+    }
+    #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
+    {
+        //gas!(context.interpreter, gas::VERYLOW);
+        popn_top!([op1], op2, context.interpreter);
 
-    *op2 = U256::from(i256_cmp(&op1, op2) == Ordering::Greater);
+        *op2 = U256::from(i256_cmp(&op1, op2) == Ordering::Greater);
+    }
 }
 
 /// Implements the EQ instruction.
 ///
 /// Equality comparison of two values from stack.
 pub fn eq<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, WIRE>) {
-    //gas!(context.interpreter, gas::VERYLOW);
-    popn_top!([op1], op2, context.interpreter);
-    let result = op1 == *op2;
-    if super::control::cond_jump(context.interpreter, result) {
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    {
+        cmp_sys!(context.interpreter, crate::u256_sys::EQ);
         return;
     }
-    popn_top!([], op2, context.interpreter);
-    *op2 = U256::from(result);
+    #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
+    {
+        //gas!(context.interpreter, gas::VERYLOW);
+        popn_top!([op1], op2, context.interpreter);
+        let result = op1 == *op2;
+        if super::control::cond_jump(context.interpreter, result) {
+            return;
+        }
+        popn_top!([], op2, context.interpreter);
+        *op2 = U256::from(result);
+    }
 }
 
 /// Implements the ISZERO instruction.
@@ -79,52 +119,107 @@ pub fn eq<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, 
 /// Checks if the top stack value is zero.
 pub fn iszero<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, WIRE>) {
     //gas!(context.interpreter, gas::VERYLOW);
-    popn_top!([], op1, context.interpreter);
-    let result = op1.is_zero();
-    if super::control::cond_jump(context.interpreter, result) {
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    {
+        let len = context.interpreter.stack.len();
+        if len < 1 {
+            context.interpreter.halt_underflow();
+            return;
+        }
+        // SAFETY: the top word is live.
+        unsafe {
+            let p = context.interpreter.stack.as_mut_ptr().add(len - 1);
+            if super::control::cond_jump_follows(context.interpreter) {
+                let result =
+                    crate::u256_sys::compare(crate::u256_sys::ISZERO, p.cast(), core::ptr::null());
+                super::control::cond_jump(context.interpreter, result);
+                return;
+            }
+            crate::u256_sys::call(crate::u256_sys::ISZERO, p.cast(), core::ptr::null());
+        }
         return;
     }
-    popn_top!([], op1, context.interpreter);
-    *op1 = U256::from(result);
+    #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
+    {
+        popn_top!([], op1, context.interpreter);
+        let result = op1.is_zero();
+        if super::control::cond_jump(context.interpreter, result) {
+            return;
+        }
+        popn_top!([], op1, context.interpreter);
+        *op1 = U256::from(result);
+    }
 }
 
 /// Implements the AND instruction.
 ///
 /// Bitwise AND of two values from stack.
 pub fn bitand<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, WIRE>) {
-    //gas!(context.interpreter, gas::VERYLOW);
-    popn_top!([op1], op2, context.interpreter);
-    *op2 = op1 & *op2;
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    {
+        binop_sys!(context.interpreter, crate::u256_sys::AND);
+        return;
+    }
+    #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
+    {
+        //gas!(context.interpreter, gas::VERYLOW);
+        popn_top!([op1], op2, context.interpreter);
+        *op2 = op1 & *op2;
+    }
 }
 
 /// Implements the OR instruction.
 ///
 /// Bitwise OR of two values from stack.
 pub fn bitor<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, WIRE>) {
-    //gas!(context.interpreter, gas::VERYLOW);
-    popn_top!([op1], op2, context.interpreter);
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    {
+        binop_sys!(context.interpreter, crate::u256_sys::OR);
+        return;
+    }
+    #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
+    {
+        //gas!(context.interpreter, gas::VERYLOW);
+        popn_top!([op1], op2, context.interpreter);
 
-    *op2 = op1 | *op2;
+        *op2 = op1 | *op2;
+    }
 }
 
 /// Implements the XOR instruction.
 ///
 /// Bitwise XOR of two values from stack.
 pub fn bitxor<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, WIRE>) {
-    //gas!(context.interpreter, gas::VERYLOW);
-    popn_top!([op1], op2, context.interpreter);
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    {
+        binop_sys!(context.interpreter, crate::u256_sys::XOR);
+        return;
+    }
+    #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
+    {
+        //gas!(context.interpreter, gas::VERYLOW);
+        popn_top!([op1], op2, context.interpreter);
 
-    *op2 = op1 ^ *op2;
+        *op2 = op1 ^ *op2;
+    }
 }
 
 /// Implements the NOT instruction.
 ///
 /// Bitwise NOT (negation) of the top stack value.
 pub fn not<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, WIRE>) {
-    //gas!(context.interpreter, gas::VERYLOW);
-    popn_top!([], op1, context.interpreter);
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    {
+        unop_sys!(context.interpreter, crate::u256_sys::NOT);
+        return;
+    }
+    #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
+    {
+        //gas!(context.interpreter, gas::VERYLOW);
+        popn_top!([], op1, context.interpreter);
 
-    *op1 = !*op1;
+        *op1 = !*op1;
+    }
 }
 
 /// Implements the BYTE instruction.
@@ -146,45 +241,69 @@ pub fn byte<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H
 /// EIP-145: Bitwise shifting instructions in EVM
 pub fn shl<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, WIRE>) {
     check!(context.interpreter, CONSTANTINOPLE);
-    //gas!(context.interpreter, gas::VERYLOW);
-    popn_top!([op1], op2, context.interpreter);
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    {
+        binop_sys!(context.interpreter, crate::u256_sys::SHL);
+        return;
+    }
+    #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
+    {
+        //gas!(context.interpreter, gas::VERYLOW);
+        popn_top!([op1], op2, context.interpreter);
 
-    let shift = as_usize_saturated!(op1);
-    *op2 = if shift < 256 {
-        *op2 << shift
-    } else {
-        U256::ZERO
+        let shift = as_usize_saturated!(op1);
+        *op2 = if shift < 256 {
+            *op2 << shift
+        } else {
+            U256::ZERO
+        }
     }
 }
 
 /// EIP-145: Bitwise shifting instructions in EVM
 pub fn shr<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, WIRE>) {
     check!(context.interpreter, CONSTANTINOPLE);
-    //gas!(context.interpreter, gas::VERYLOW);
-    popn_top!([op1], op2, context.interpreter);
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    {
+        binop_sys!(context.interpreter, crate::u256_sys::SHR);
+        return;
+    }
+    #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
+    {
+        //gas!(context.interpreter, gas::VERYLOW);
+        popn_top!([op1], op2, context.interpreter);
 
-    let shift = as_usize_saturated!(op1);
-    *op2 = if shift < 256 {
-        *op2 >> shift
-    } else {
-        U256::ZERO
+        let shift = as_usize_saturated!(op1);
+        *op2 = if shift < 256 {
+            *op2 >> shift
+        } else {
+            U256::ZERO
+        }
     }
 }
 
 /// EIP-145: Bitwise shifting instructions in EVM
 pub fn sar<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, WIRE>) {
     check!(context.interpreter, CONSTANTINOPLE);
-    //gas!(context.interpreter, gas::VERYLOW);
-    popn_top!([op1], op2, context.interpreter);
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    {
+        binop_sys!(context.interpreter, crate::u256_sys::SAR);
+        return;
+    }
+    #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
+    {
+        //gas!(context.interpreter, gas::VERYLOW);
+        popn_top!([op1], op2, context.interpreter);
 
-    let shift = as_usize_saturated!(op1);
-    *op2 = if shift < 256 {
-        op2.arithmetic_shr(shift)
-    } else if op2.bit(255) {
-        U256::MAX
-    } else {
-        U256::ZERO
-    };
+        let shift = as_usize_saturated!(op1);
+        *op2 = if shift < 256 {
+            op2.arithmetic_shr(shift)
+        } else if op2.bit(255) {
+            U256::MAX
+        } else {
+            U256::ZERO
+        };
+    }
 }
 
 #[cfg(test)]

@@ -67,6 +67,12 @@ impl Default for SharedMemory {
 }
 
 impl MemoryTr for SharedMemory {
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    #[inline]
+    fn word_ptr(&mut self, memory_offset: usize) -> *mut u8 {
+        self.slice_mut(memory_offset, 32).as_mut_ptr()
+    }
+
     fn set_data(&mut self, memory_offset: usize, data_offset: usize, len: usize, data: &[u8]) {
         self.set_data(memory_offset, data_offset, len, data);
     }

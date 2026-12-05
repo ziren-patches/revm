@@ -51,3 +51,5 @@ serde = [
 arbitrary = ["std", "primitives/arbitrary"]
 # TODO : Should be set from Context or from crate that consumes this PR.
 memory_limit = []
+# 256-bit word operations as zkVM calls, proved by the zkVM's 256-bit word chips (zkVM target only).
+u256-sys = []

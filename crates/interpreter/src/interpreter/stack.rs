@@ -48,6 +48,18 @@ impl Clone for Stack {
 }
 
 impl StackTr for Stack {
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    #[inline]
+    fn as_mut_ptr(&mut self) -> *mut U256 {
+        self.data.as_mut_ptr()
+    }
+
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    #[inline]
+    unsafe fn set_len(&mut self, len: usize) {
+        self.data.set_len(len);
+    }
+
     #[inline]
     fn len(&self) -> usize {
         self.len()
@@ -259,6 +271,9 @@ impl Stack {
             // SAFETY: Check for out of bounds is done above and it makes this safe to do.
             unsafe {
                 let ptr = self.data.as_mut_ptr().add(len);
+                #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+                crate::u256_sys::call(crate::u256_sys::COPY, ptr.cast(), ptr.sub(n).cast());
+                #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
                 ptr::copy_nonoverlapping(ptr.sub(n), ptr, 1);
                 self.data.set_len(len + 1);
             }
@@ -300,15 +315,27 @@ impl Stack {
             // eliminating an intermediate copy,
             // which is a condition we know to be true in this context.
             let top = self.data.as_mut_ptr().add(len - 1);
-            // Swapped limb by limb: `swap_nonoverlapping` of a 32-byte value
-            // lowers to byte-aligned moves, which cost two loads per word on
-            // a 32-bit target where the stack words are naturally aligned.
-            let a = &mut *top.sub(n).cast::<[u64; 4]>();
-            let b = &mut *top.sub(n_m_index).cast::<[u64; 4]>();
-            core::mem::swap(&mut a[0], &mut b[0]);
-            core::mem::swap(&mut a[1], &mut b[1]);
-            core::mem::swap(&mut a[2], &mut b[2]);
-            core::mem::swap(&mut a[3], &mut b[3]);
+            #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+            {
+                crate::u256_sys::call(
+                    crate::u256_sys::SWAP,
+                    top.sub(n).cast(),
+                    top.sub(n_m_index).cast(),
+                );
+                return true;
+            }
+            #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
+            {
+                // Swapped limb by limb: `swap_nonoverlapping` of a 32-byte value
+                // lowers to byte-aligned moves, which cost two loads per word on
+                // a 32-bit target where the stack words are naturally aligned.
+                let a = &mut *top.sub(n).cast::<[u64; 4]>();
+                let b = &mut *top.sub(n_m_index).cast::<[u64; 4]>();
+                core::mem::swap(&mut a[0], &mut b[0]);
+                core::mem::swap(&mut a[1], &mut b[1]);
+                core::mem::swap(&mut a[2], &mut b[2]);
+                core::mem::swap(&mut a[3], &mut b[3]);
+            }
         }
         true
     }
@@ -336,6 +363,23 @@ impl Stack {
         let new_len = self.data.len() + n_words;
         if new_len > STACK_LIMIT {
             return false;
+        }
+
+        #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+        if slice.len() <= 4 {
+            let mut value = 0u32;
+            for b in slice {
+                value = (value << 8) | *b as u32;
+            }
+            if value < crate::u256_sys::ARG_BOUND {
+                // SAFETY: Length checked above.
+                unsafe {
+                    let dst = self.data.as_mut_ptr().add(self.data.len()).cast::<u8>();
+                    crate::u256_sys::set(dst, value);
+                    self.data.set_len(new_len);
+                }
+                return true;
+            }
         }
 
         // In debug builds, ensure underlying capacity is sufficient for the write.

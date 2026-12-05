@@ -278,3 +278,69 @@ macro_rules! as_usize_or_fail_ret {
         }
     };
 }
+
+/// Pops the top word and combines it into the next one with a single zkVM call.
+#[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+#[macro_export]
+#[collapse_debuginfo(yes)]
+macro_rules! binop_sys {
+    ($interpreter:expr, $code:expr) => {{
+        let len = $interpreter.stack.len();
+        if len < 2 {
+            $interpreter.halt_underflow();
+            return;
+        }
+        // SAFETY: both words are live and the length shrinks by the popped one.
+        unsafe {
+            let p = $interpreter.stack.as_mut_ptr();
+            $interpreter.stack.set_len(len - 1);
+            $crate::u256_sys::call($code, p.add(len - 2).cast(), p.add(len - 1).cast());
+        }
+    }};
+}
+
+/// Rewrites the top word with a single zkVM call.
+#[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+#[macro_export]
+#[collapse_debuginfo(yes)]
+macro_rules! unop_sys {
+    ($interpreter:expr, $code:expr) => {{
+        let len = $interpreter.stack.len();
+        if len < 1 {
+            $interpreter.halt_underflow();
+            return;
+        }
+        // SAFETY: the top word is live.
+        unsafe {
+            let p = $interpreter.stack.as_mut_ptr().add(len - 1);
+            $crate::u256_sys::call($code, p.cast(), core::ptr::null());
+        }
+    }};
+}
+
+/// A comparison of the two top words: the call writes the 0/1 result over the second word,
+/// and when PUSH2 and JUMPI follow the branch reads it from there.
+#[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+#[macro_export]
+#[collapse_debuginfo(yes)]
+macro_rules! cmp_sys {
+    ($interpreter:expr, $code:expr) => {{
+        let len = $interpreter.stack.len();
+        if len < 2 {
+            $interpreter.halt_underflow();
+            return;
+        }
+        // SAFETY: both words are live and the length shrinks by the popped one.
+        unsafe {
+            let p = $interpreter.stack.as_mut_ptr();
+            let (x, y) = (p.add(len - 2), p.add(len - 1));
+            $interpreter.stack.set_len(len - 1);
+            if $crate::instructions::control::cond_jump_follows($interpreter) {
+                let result = $crate::u256_sys::compare($code, x.cast(), y.cast());
+                $crate::instructions::control::cond_jump($interpreter, result);
+                return;
+            }
+            $crate::u256_sys::call($code, x.cast(), y.cast());
+        }
+    }};
+}

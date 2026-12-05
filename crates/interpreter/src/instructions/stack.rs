@@ -21,6 +21,22 @@ pub fn pop<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H,
 pub fn push0<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, WIRE>) {
     check!(context.interpreter, SHANGHAI);
     //gas!(context.interpreter, gas::BASE);
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    {
+        let len = context.interpreter.stack.len();
+        if len >= crate::STACK_LIMIT {
+            context.interpreter.halt_overflow();
+            return;
+        }
+        // SAFETY: the buffer holds the limit and the new word is written by the call.
+        unsafe {
+            let p = context.interpreter.stack.as_mut_ptr().add(len);
+            crate::u256_sys::set(p.cast(), 0);
+            context.interpreter.stack.set_len(len + 1);
+        }
+        return;
+    }
+    #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
     push!(context.interpreter, U256::ZERO);
 }
 
