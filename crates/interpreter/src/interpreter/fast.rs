@@ -9,8 +9,9 @@
 //! other opcode goes through the instruction table exactly as
 //! [`Interpreter::step`] does, after the locals are written back.
 //!
-//! The static gas constants are the instruction table's, which the test
-//! `fast_loop_gas_matches_the_table` holds them to.
+//! The static gas of the arms repeats the instruction table's constants.
+//! The loop is compiled for the zkVM only, so no host test runs it: it is
+//! checked by executing blocks in the zkVM against their known state roots.
 
 use crate::{
     instruction_context::InstructionContext,
@@ -44,6 +45,7 @@ const SHL: usize = op::SHL as usize;
 const SHR: usize = op::SHR as usize;
 const SAR: usize = op::SAR as usize;
 const NOT: usize = op::NOT as usize;
+const SIGNEXTEND: usize = op::SIGNEXTEND as usize;
 const MUL: usize = op::MUL as usize;
 const LT: usize = op::LT as usize;
 const GT: usize = op::GT as usize;
@@ -355,6 +357,23 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
                             gas -= 3;
                             sys::call(sys::NOT, p.add(len - 1).cast(), null());
                         }
+                        SIGNEXTEND => {
+                            if gas < 5 || len < 2 {
+                                break 'table;
+                            }
+                            let ext = p.add(len - 1);
+                            if !fits_word(ext) || *ext.cast::<u32>() >= 31 {
+                                break 'table;
+                            }
+                            gas -= 5;
+                            len -= 1;
+                            // The popped word becomes the shift that puts the
+                            // sign bit, `8 ext + 7`, at the top of `x`.
+                            *ext.cast::<u32>() = 248 - 8 * *ext.cast::<u32>();
+                            let x = p.add(len - 1);
+                            sys::call(sys::SHL, x.cast(), ext.cast());
+                            sys::call(sys::SAR, x.cast(), ext.cast());
+                        }
                         MUL => {
                             // The word above the top is free: zeroed, it is the
                             // modulus `2^256` the call reads after `y`.
@@ -423,7 +442,7 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
                         }
                         // Every other opcode, by value: with all 256 values named the
                         // dispatch is one table lookup without a range test.
-                          0x00 | 0x04 | 0x05 | 0x06 | 0x07 | 0x08 | 0x09 | 0x0a | 0x0b | 0x0c
+                          0x00 | 0x04 | 0x05 | 0x06 | 0x07 | 0x08 | 0x09 | 0x0a | 0x0c
                         | 0x0d | 0x0e | 0x0f | 0x1a | 0x1e | 0x1f | 0x20 | 0x21 | 0x22 | 0x23
                         | 0x24 | 0x25 | 0x26 | 0x27 | 0x28 | 0x29 | 0x2a | 0x2b | 0x2c | 0x2d
                         | 0x2e | 0x2f | 0x30 | 0x31 | 0x32 | 0x33 | 0x34 | 0x35 | 0x36 | 0x37
