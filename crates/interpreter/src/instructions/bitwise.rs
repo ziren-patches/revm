@@ -129,10 +129,14 @@ pub fn iszero<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_,
         // SAFETY: the top word is live.
         unsafe {
             let p = context.interpreter.stack.as_mut_ptr().add(len - 1);
-            if super::control::cond_jump_follows(context.interpreter) {
+            if len < crate::STACK_LIMIT && super::control::cond_jump_follows(context.interpreter) {
+                if super::control::cond_jump_charge(context.interpreter) {
+                    return;
+                }
+                context.interpreter.stack.set_len(len - 1);
                 let result =
                     crate::u256_sys::compare(crate::u256_sys::ISZERO, p.cast(), core::ptr::null());
-                super::control::cond_jump(context.interpreter, result);
+                super::control::cond_jump_branch(context.interpreter, result);
                 return;
             }
             crate::u256_sys::call(crate::u256_sys::ISZERO, p.cast(), core::ptr::null());

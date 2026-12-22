@@ -334,12 +334,18 @@ macro_rules! cmp_sys {
         unsafe {
             let p = $interpreter.stack.as_mut_ptr();
             let (x, y) = (p.add(len - 2), p.add(len - 1));
-            $interpreter.stack.set_len(len - 1);
             if $crate::instructions::control::cond_jump_follows($interpreter) {
+                // The fused branch: the stack holds one word fewer than the
+                // limit once the operand is popped, so the PUSH2 has room.
+                if $crate::instructions::control::cond_jump_charge($interpreter) {
+                    return;
+                }
+                $interpreter.stack.set_len(len - 2);
                 let result = $crate::u256_sys::compare($code, x.cast(), y.cast());
-                $crate::instructions::control::cond_jump($interpreter, result);
+                $crate::instructions::control::cond_jump_branch($interpreter, result);
                 return;
             }
+            $interpreter.stack.set_len(len - 1);
             $crate::u256_sys::call($code, x.cast(), y.cast());
         }
     }};

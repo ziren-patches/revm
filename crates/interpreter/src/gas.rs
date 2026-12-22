@@ -146,15 +146,12 @@ impl Gas {
     #[inline]
     #[must_use = "prefer using `gas!` instead to return an out-of-gas error on failure"]
     pub fn record_cost(&mut self, cost: u64) -> bool {
-        #[cfg(target_pointer_width = "32")]
+        #[cfg(all(target_pointer_width = "32", target_endian = "little"))]
         {
-            let remaining = self.remaining;
-            if remaining >> 32 == 0 && cost >> 32 == 0 {
-                let (lo, cost) = (remaining as u32, cost as u32);
-                if lo < cost {
-                    return false;
-                }
-                self.remaining = (lo - cost) as u64;
+            // SAFETY: the first word of a little-endian `u64` is its low word.
+            let lo = unsafe { &mut *(&raw mut self.remaining).cast::<u32>() };
+            if cost >> 32 == 0 && *lo >= cost as u32 {
+                *lo -= cost as u32;
                 return true;
             }
         }
@@ -165,15 +162,6 @@ impl Gas {
         false
     }
 
-    /// Charges an opcode's static gas in the step loop of a frame whose
-    /// remaining gas fits in a word; returns `true` when it is exceeded.
-    ///
-    /// A frame's remaining gas only falls while it runs (gas a call returns
-    /// is credited between runs of the loop, and never brings it above what
-    /// it was before the call), so a word that fits when the loop starts
-    /// keeps fitting, and the low word of the little-endian `u64` is all the
-    /// loop has to read and write.  On out of gas the frame halts and spends
-    /// all its gas, so the wrapped low word is never read.
     #[cfg(all(target_pointer_width = "32", target_endian = "little"))]
     #[inline(always)]
     #[must_use = "In case of not enough gas, the interpreter should halt with an out-of-gas error"]
@@ -192,6 +180,17 @@ impl Gas {
     #[inline(always)]
     #[must_use = "In case of not enough gas, the interpreter should halt with an out-of-gas error"]
     pub fn record_cost_unsafe(&mut self, cost: u64) -> bool {
+        #[cfg(all(target_pointer_width = "32", target_endian = "little"))]
+        {
+            // A low word that covers the cost needs no borrow from the high
+            // word, whatever that holds: one load, compare, subtract, store.
+            // SAFETY: the first word of a little-endian `u64` is its low word.
+            let lo = unsafe { &mut *(&raw mut self.remaining).cast::<u32>() };
+            if cost >> 32 == 0 && *lo >= cost as u32 {
+                *lo -= cost as u32;
+                return false;
+            }
+        }
         #[cfg(target_pointer_width = "32")]
         {
             // On a 32-bit target a 64-bit compare and subtract is a dozen
