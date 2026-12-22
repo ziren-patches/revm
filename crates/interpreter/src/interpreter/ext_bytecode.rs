@@ -128,6 +128,33 @@ impl LoopControl for ExtBytecode {
 }
 
 impl Jumps for ExtBytecode {
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    #[inline]
+    fn ip(&self) -> *const u8 {
+        self.instruction_pointer
+    }
+
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    #[inline]
+    fn set_ip(&mut self, ip: *const u8) {
+        self.instruction_pointer = ip;
+    }
+
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    #[inline]
+    fn code_ptr(&self) -> *const u8 {
+        self.base.bytes_ref().as_ptr()
+    }
+
+    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    #[inline]
+    fn jump_bits(&self) -> (*const u8, usize) {
+        match self.base.legacy_jump_table() {
+            Some(table) => table.raw_parts(),
+            None => (core::ptr::null(), 0),
+        }
+    }
+
     #[inline]
     fn relative_jump(&mut self, offset: isize) {
         self.instruction_pointer = unsafe { self.instruction_pointer.offset(offset) };

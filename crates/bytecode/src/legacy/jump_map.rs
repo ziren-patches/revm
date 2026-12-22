@@ -163,6 +163,12 @@ impl JumpTable {
         }
     }
 
+    /// The bitmap and its length in bits.
+    #[inline]
+    pub fn raw_parts(&self) -> (*const u8, usize) {
+        (self.table_ptr, self.len)
+    }
+
     /// Checks if `pc` is a valid jump destination.
     /// Uses cached pointer and bit operations for faster access
     #[inline]

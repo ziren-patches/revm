@@ -2,6 +2,8 @@
 
 /// Extended bytecode functionality.
 pub mod ext_bytecode;
+#[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+mod fast;
 mod input;
 mod loop_control;
 mod return_data;
@@ -344,6 +346,13 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
         instruction_table: &InstructionTable<IW, H>,
         host: &mut H,
     ) -> InterpreterAction {
+        #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+        if self.gas.remaining() >> 32 == 0
+            && self.runtime_flag.spec_id().is_enabled_in(SpecId::SHANGHAI)
+        {
+            self.run_fast(instruction_table, host);
+            return self.take_next_action();
+        }
         #[cfg(all(target_pointer_width = "32", target_endian = "little"))]
         if self.gas.remaining() >> 32 == 0 {
             while self.bytecode.is_not_end() {

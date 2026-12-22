@@ -162,6 +162,21 @@ impl Gas {
         false
     }
 
+    /// The low word of the remaining gas.
+    #[cfg(all(target_pointer_width = "32", target_endian = "little"))]
+    #[inline(always)]
+    pub fn low_word(&self) -> u32 {
+        self.remaining as u32
+    }
+
+    /// Sets the low word of the remaining gas and leaves the high word.
+    #[cfg(all(target_pointer_width = "32", target_endian = "little"))]
+    #[inline(always)]
+    pub fn set_low_word(&mut self, low: u32) {
+        // SAFETY: the first word of a little-endian `u64` is its low word.
+        unsafe { (&raw mut self.remaining).cast::<u32>().write(low) }
+    }
+
     #[cfg(all(target_pointer_width = "32", target_endian = "little"))]
     #[inline(always)]
     #[must_use = "In case of not enough gas, the interpreter should halt with an out-of-gas error"]
