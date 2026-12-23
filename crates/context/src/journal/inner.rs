@@ -18,6 +18,11 @@ use primitives::{
 };
 use state::{Account, EvmState, EvmStorageSlot, TransientStorage};
 use std::vec::Vec;
+/// Slots an account's storage map makes room for at its first entry. A map that grows from
+/// nothing rehashes at 4, 8 and 16 entries; with the room made at once an account that
+/// touches up to this many slots never rehashes.
+const FIRST_STORAGE_SLOTS: usize = 14;
+
 /// Inner journal state that contains journal and state changes.
 ///
 /// Spec Id is a essential information for the Journal.
@@ -751,6 +756,9 @@ impl<ENTRY: JournalEntryTr> JournalInner<ENTRY> {
         let account = self.state.get_mut(&address).unwrap();
 
         let is_newly_created = account.is_created();
+        if account.storage.is_empty() {
+            account.storage.reserve(FIRST_STORAGE_SLOTS);
+        }
         let (value, is_cold) = match account.storage.entry(key) {
             Entry::Occupied(occ) => {
                 let slot = occ.into_mut();
