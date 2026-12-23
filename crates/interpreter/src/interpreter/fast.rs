@@ -55,11 +55,13 @@ mod code {
         };
     }
     codes!(
-        POP, JUMPDEST, PUSH0, PUSH1, PUSH2, PUSH3, PUSH4, DUP1, DUP2, DUP3, DUP4, DUP5, DUP6,
-        DUP7, DUP8, DUP9, DUP10, DUP11, DUP12, DUP13, DUP14, DUP15, DUP16, SWAP1, SWAP2, SWAP3,
-        SWAP4, SWAP5, SWAP6, SWAP7, SWAP8, SWAP9, SWAP10, SWAP11, SWAP12, SWAP13, SWAP14, SWAP15,
-        SWAP16, ADD, SUB, AND, OR, XOR, SLT, SGT, SHL, SHR, SAR, NOT, SIGNEXTEND, MUL, LT, GT,
-        EQ, ISZERO, JUMP, MLOAD, MSTORE
+        POP, JUMPDEST, PUSH0, PUSH1, PUSH2, PUSH3, PUSH4, PUSH5, PUSH6, PUSH7, PUSH8, PUSH9,
+        PUSH10, PUSH11, PUSH12, PUSH13, PUSH14, PUSH15, PUSH16, PUSH17, PUSH18, PUSH19, PUSH20,
+        PUSH21, PUSH22, PUSH23, PUSH24, PUSH25, PUSH26, PUSH27, PUSH28, PUSH29, PUSH30, PUSH31,
+        PUSH32, DUP1, DUP2, DUP3, DUP4, DUP5, DUP6, DUP7, DUP8, DUP9, DUP10, DUP11, DUP12, DUP13,
+        DUP14, DUP15, DUP16, SWAP1, SWAP2, SWAP3, SWAP4, SWAP5, SWAP6, SWAP7, SWAP8, SWAP9,
+        SWAP10, SWAP11, SWAP12, SWAP13, SWAP14, SWAP15, SWAP16, ADD, SUB, AND, OR, XOR, SLT, SGT,
+        SHL, SHR, SAR, NOT, SIGNEXTEND, MUL, LT, GT, EQ, ISZERO, JUMP, MLOAD, MSTORE
     );
 }
 
@@ -89,7 +91,7 @@ const CMP_PUSH2_JUMPI: u32 = VERYLOW + PUSH2_JUMPI;
 /// and for the `JUMPI` of the fused branches: the crate compiles only when it is.
 const STATIC_GAS: () = {
     let mut opcode = op::PUSH1;
-    while opcode <= op::PUSH4 {
+    while opcode <= op::PUSH32 {
         assert!(table_gas(opcode) == VERYLOW);
         opcode += 1;
     }
@@ -142,6 +144,51 @@ unsafe fn fits_word(w: *const U256) -> bool {
     (*l.add(1) | *l.add(2) | *l.add(3) | *l.add(4) | *l.add(5) | *l.add(6) | *l.add(7)) == 0
 }
 
+/// Sets the word to `value`.
+///
+/// # Safety
+///
+/// `w` must point at a writable word.
+#[inline(always)]
+unsafe fn set_word(w: *mut U256, value: u32) {
+    if value < sys::ARG_BOUND {
+        sys::set(w.cast(), value);
+    } else {
+        sys::set(w.cast(), 0);
+        w.cast::<u32>().write(value);
+    }
+}
+
+/// Sets the word to the big-endian number in the `N` bytes at `bytes`, `N <= 32`.
+///
+/// # Safety
+///
+/// `w` must point at a writable word and `bytes` at `N` readable bytes.
+#[inline(always)]
+unsafe fn set_word_be<const N: usize>(w: *mut U256, bytes: *const u8) {
+    let limbs = w.cast::<u32>();
+    let mut i = 0;
+    while 4 * (i + 1) <= N {
+        let limb = bytes.add(N - 4 * (i + 1)).cast::<u32>().read_unaligned();
+        limbs.add(i).write(u32::from_be(limb));
+        i += 1;
+    }
+    if N % 4 != 0 {
+        let mut limb = 0;
+        let mut j = 0;
+        while j < N % 4 {
+            limb = (limb << 8) | *bytes.add(j) as u32;
+            j += 1;
+        }
+        limbs.add(i).write(limb);
+        i += 1;
+    }
+    while i < 8 {
+        limbs.add(i).write(0);
+        i += 1;
+    }
+}
+
 impl<IW: InterpreterTypes> Interpreter<IW> {
     /// Runs the frame until it stops, with the instructions of the mainnet table.
     ///
@@ -165,6 +212,7 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
     /// without an arm of their own in one list: the dispatch is then one table lookup
     /// without a range test, and the default arm cannot be reached (a debug build asserts
     /// it, and the differential test runs every byte value).
+    /// `push!(n)` is `PUSHn` for an immediate longer than a machine word.
     ///
     /// # Safety
     ///
@@ -212,6 +260,17 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
                 }
                 gas -= JUMPDEST;
                 ip = code.add(target + 1);
+            }};
+        }
+        macro_rules! push {
+            ($l:lifetime, $n:literal) => {{
+                if gas < VERYLOW || len >= STACK_LIMIT {
+                    break $l;
+                }
+                gas -= VERYLOW;
+                set_word_be::<$n>(p.add(len), ip);
+                ip = ip.add($n);
+                len += 1;
             }};
         }
         macro_rules! dup {
@@ -356,14 +415,39 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
                                 | ((*ip.add(1) as u32) << 16)
                                 | ((*ip.add(2) as u32) << 8)
                                 | *ip.add(3) as u32;
-                            if value >= sys::ARG_BOUND {
-                                break 'table;
-                            }
                             gas -= VERYLOW;
-                            sys::set(p.add(len).cast(), value);
+                            set_word(p.add(len), value);
                             ip = ip.add(4);
                             len += 1;
                         }
+                        code::PUSH5 => push!('table, 5),
+                        code::PUSH6 => push!('table, 6),
+                        code::PUSH7 => push!('table, 7),
+                        code::PUSH8 => push!('table, 8),
+                        code::PUSH9 => push!('table, 9),
+                        code::PUSH10 => push!('table, 10),
+                        code::PUSH11 => push!('table, 11),
+                        code::PUSH12 => push!('table, 12),
+                        code::PUSH13 => push!('table, 13),
+                        code::PUSH14 => push!('table, 14),
+                        code::PUSH15 => push!('table, 15),
+                        code::PUSH16 => push!('table, 16),
+                        code::PUSH17 => push!('table, 17),
+                        code::PUSH18 => push!('table, 18),
+                        code::PUSH19 => push!('table, 19),
+                        code::PUSH20 => push!('table, 20),
+                        code::PUSH21 => push!('table, 21),
+                        code::PUSH22 => push!('table, 22),
+                        code::PUSH23 => push!('table, 23),
+                        code::PUSH24 => push!('table, 24),
+                        code::PUSH25 => push!('table, 25),
+                        code::PUSH26 => push!('table, 26),
+                        code::PUSH27 => push!('table, 27),
+                        code::PUSH28 => push!('table, 28),
+                        code::PUSH29 => push!('table, 29),
+                        code::PUSH30 => push!('table, 30),
+                        code::PUSH31 => push!('table, 31),
+                        code::PUSH32 => push!('table, 32),
                         code::DUP1 => dup!('table, 1),
                         code::DUP2 => dup!('table, 2),
                         code::DUP3 => dup!('table, 3),
@@ -498,19 +582,17 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
                         0x39 | 0x3a | 0x3b | 0x3c | 0x3d | 0x3e | 0x3f | 0x40 | 0x41 | 0x42 |
                         0x43 | 0x44 | 0x45 | 0x46 | 0x47 | 0x48 | 0x49 | 0x4a | 0x4b | 0x4c |
                         0x4d | 0x4e | 0x4f | 0x53 | 0x54 | 0x55 | 0x57 | 0x58 | 0x59 | 0x5a |
-                        0x5c | 0x5d | 0x5e | 0x64 | 0x65 | 0x66 | 0x67 | 0x68 | 0x69 | 0x6a |
-                        0x6b | 0x6c | 0x6d | 0x6e | 0x6f | 0x70 | 0x71 | 0x72 | 0x73 | 0x74 |
-                        0x75 | 0x76 | 0x77 | 0x78 | 0x79 | 0x7a | 0x7b | 0x7c | 0x7d | 0x7e |
-                        0x7f | 0xa0 | 0xa1 | 0xa2 | 0xa3 | 0xa4 | 0xa5 | 0xa6 | 0xa7 | 0xa8 |
-                        0xa9 | 0xaa | 0xab | 0xac | 0xad | 0xae | 0xaf | 0xb0 | 0xb1 | 0xb2 |
-                        0xb3 | 0xb4 | 0xb5 | 0xb6 | 0xb7 | 0xb8 | 0xb9 | 0xba | 0xbb | 0xbc |
-                        0xbd | 0xbe | 0xbf | 0xc0 | 0xc1 | 0xc2 | 0xc3 | 0xc4 | 0xc5 | 0xc6 |
-                        0xc7 | 0xc8 | 0xc9 | 0xca | 0xcb | 0xcc | 0xcd | 0xce | 0xcf | 0xd0 |
-                        0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 | 0xd8 | 0xd9 | 0xda |
-                        0xdb | 0xdc | 0xdd | 0xde | 0xdf | 0xe0 | 0xe1 | 0xe2 | 0xe3 | 0xe4 |
-                        0xe5 | 0xe6 | 0xe7 | 0xe8 | 0xe9 | 0xea | 0xeb | 0xec | 0xed | 0xee |
-                        0xef | 0xf0 | 0xf1 | 0xf2 | 0xf3 | 0xf4 | 0xf5 | 0xf6 | 0xf7 | 0xf8 |
-                        0xf9 | 0xfa | 0xfb | 0xfc | 0xfd | 0xfe | 0xff => break 'table,
+                        0x5c | 0x5d | 0x5e | 0xa0 | 0xa1 | 0xa2 | 0xa3 | 0xa4 | 0xa5 | 0xa6 |
+                        0xa7 | 0xa8 | 0xa9 | 0xaa | 0xab | 0xac | 0xad | 0xae | 0xaf | 0xb0 |
+                        0xb1 | 0xb2 | 0xb3 | 0xb4 | 0xb5 | 0xb6 | 0xb7 | 0xb8 | 0xb9 | 0xba |
+                        0xbb | 0xbc | 0xbd | 0xbe | 0xbf | 0xc0 | 0xc1 | 0xc2 | 0xc3 | 0xc4 |
+                        0xc5 | 0xc6 | 0xc7 | 0xc8 | 0xc9 | 0xca | 0xcb | 0xcc | 0xcd | 0xce |
+                        0xcf | 0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 | 0xd8 |
+                        0xd9 | 0xda | 0xdb | 0xdc | 0xdd | 0xde | 0xdf | 0xe0 | 0xe1 | 0xe2 |
+                        0xe3 | 0xe4 | 0xe5 | 0xe6 | 0xe7 | 0xe8 | 0xe9 | 0xea | 0xeb | 0xec |
+                        0xed | 0xee | 0xef | 0xf0 | 0xf1 | 0xf2 | 0xf3 | 0xf4 | 0xf5 | 0xf6 |
+                        0xf7 | 0xf8 | 0xf9 | 0xfa | 0xfb | 0xfc | 0xfd | 0xfe |
+                        0xff => break 'table,
                         _ => {
                             debug_assert!(false, "opcode {opcode:#x} is in no arm");
                             core::hint::unreachable_unchecked()
