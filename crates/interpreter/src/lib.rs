@@ -30,6 +30,8 @@ pub mod interpreter_action;
 pub mod interpreter_types;
 #[cfg(feature = "keccak-memo")]
 pub mod keccak_memo;
+#[cfg(feature = "op-count")]
+pub mod op_count;
 /// 256-bit word operations as zkVM calls, or in software off the zkVM.
 #[cfg(feature = "u256-sys")]
 pub mod u256_sys;

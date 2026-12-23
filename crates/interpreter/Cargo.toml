@@ -59,3 +59,6 @@ fast-loop = ["u256-sys"]
 # `KECCAK256` keeps the digests of 64-byte inputs in a table on the zkVM, where a repeated
 # hash costs a precompile call.
 keccak-memo = []
+# Counts the opcodes the loops of `Interpreter` run, and lets a test turn the in-line loop
+# off, to compare the work the two loops do for the same gas. For tests only.
+op-count = []

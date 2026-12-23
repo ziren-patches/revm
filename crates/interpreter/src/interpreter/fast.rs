@@ -461,6 +461,8 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
 
         'run: loop {
             unsafe {
+                #[cfg(feature = "op-count")]
+                crate::op_count::add(1);
                 let opcode = *ip as usize;
                 ip = ip.add(1);
                 'table: {

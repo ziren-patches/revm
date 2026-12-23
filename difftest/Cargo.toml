@@ -15,8 +15,12 @@ stock-interpreter = { package = "revm-interpreter", version = "=29.0.1", optiona
 stock-bytecode = { package = "revm-bytecode", version = "=7.1.1", optional = true }
 stock-primitives = { package = "revm-primitives", version = "=21.0.2", optional = true }
 
+fork-revm = { package = "revm", path = "../crates/revm", default-features = false, features = ["std"], optional = true }
+
 [features]
 default = ["stock"]
+# The test `work`: whole transactions through the fork's revm with the opcodes counted.
+work = ["dep:fork-revm", "fork-interpreter/op-count"]
 # The released crates as the reference. Without it the fork's single steps are the reference,
 # which is how the test runs inside the zkVM.
 stock = ["dep:stock-interpreter", "dep:stock-bytecode", "dep:stock-primitives"]
@@ -24,6 +28,11 @@ stock = ["dep:stock-interpreter", "dep:stock-bytecode", "dep:stock-primitives"]
 [profile.release]
 debug-assertions = true
 overflow-checks = true
+
+[[test]]
+name = "work"
+path = "tests/work.rs"
+required-features = ["work"]
 
 [[bin]]
 name = "revm-difftest"
