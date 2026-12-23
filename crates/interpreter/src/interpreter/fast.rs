@@ -6,10 +6,13 @@
 //!
 //! An arm handles only the case in which its instruction succeeds and leaves the locals in
 //! the state the instruction of the mainnet table ([`instruction_table`]) would leave the
-//! interpreter in. In every other case (a stack error, not enough gas, a memory expansion,
-//! an operand the word call does not take) the arm changes nothing and the opcode goes
-//! through the mainnet table exactly as [`Interpreter::step`] runs it, after the locals are
-//! written back; so does every opcode without an arm.
+//! interpreter in. In every other case (a stack error, not enough gas, a memory expansion
+//! of an instruction other than `MSTORE`, an operand the word call does not take) the arm
+//! changes nothing and the opcode goes through the mainnet table exactly as
+//! [`Interpreter::step`] runs it, after the locals are written back; so does every opcode
+//! without an arm. The arm of `MSTORE` pays for a memory expansion itself, with the
+//! function the table's instruction calls, and halts as that instruction does when the gas
+//! does not cover it.
 //!
 //! What the arms rely on:
 //!
