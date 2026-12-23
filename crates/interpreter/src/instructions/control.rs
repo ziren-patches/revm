@@ -101,14 +101,16 @@ pub(crate) fn cond_jump<WIRE: InterpreterTypes>(
     true
 }
 
-/// Whether the next opcodes are PUSH2 and JUMPI.  The bytecode is padded
-/// with zeros past its end, so the four bytes are readable.
+/// Whether the next opcodes are PUSH2 and JUMPI.  The padding past the end of
+/// the bytecode covers the operand of a PUSH2 and the opcode after it, but not
+/// always three bytes after another last opcode, so the fourth byte is read
+/// only behind a PUSH2.
 #[inline(always)]
 pub(crate) fn cond_jump_follows<WIRE: InterpreterTypes>(
     interpreter: &mut Interpreter<WIRE>,
 ) -> bool {
-    let bytes = interpreter.bytecode.read_slice(4);
-    bytes[0] == opcode::PUSH2 && bytes[3] == opcode::JUMPI
+    interpreter.bytecode.read_slice(1)[0] == opcode::PUSH2
+        && interpreter.bytecode.read_slice(4)[3] == opcode::JUMPI
 }
 
 /// Charges PUSH2 and JUMPI (3 and 10) in one step: the frame halts out of
