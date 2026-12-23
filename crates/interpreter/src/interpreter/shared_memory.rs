@@ -286,11 +286,26 @@ impl SharedMemory {
     }
 
     /// Resizes the memory in-place so that `len` is equal to `new_len`.
+    ///
+    /// Most expansions add one 32-byte word at the end of a buffer that has the room for
+    /// it. When that word starts at an address that is a multiple of 4 it is zeroed with
+    /// eight word stores; every other resize goes through `Vec::resize`.
     #[inline]
     pub fn resize(&mut self, new_size: usize) {
-        self.buffer()
-            .dbg_borrow_mut()
-            .resize(self.my_checkpoint + new_size, 0);
+        let new_len = self.my_checkpoint + new_size;
+        let mut buffer = self.buffer().dbg_borrow_mut();
+        let len = buffer.len();
+        if new_len.wrapping_sub(len) == 32 && buffer.capacity() >= new_len {
+            let end = unsafe { buffer.as_mut_ptr().add(len) };
+            if (end as usize) % 4 == 0 {
+                unsafe {
+                    end.cast::<[u32; 8]>().write([0; 8]);
+                    buffer.set_len(new_len);
+                }
+                return;
+            }
+        }
+        buffer.resize(new_len, 0);
     }
 
     /// Returns a byte slice of the memory region at the given offset.
