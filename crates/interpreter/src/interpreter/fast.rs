@@ -39,7 +39,7 @@
 use crate::{
     instruction_context::InstructionContext,
     instructions::{instruction_table, InstructionTable},
-    interpreter::{num_words, Interpreter, STACK_LIMIT},
+    interpreter::{num_words, resize_memory, Interpreter, STACK_LIMIT},
     interpreter_types::{
         InputsTr, InterpreterTypes, Jumps, LoopControl, MemoryTr, ReturnData, StackTr,
     },
@@ -317,7 +317,11 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
     /// it, and the differential test runs every byte value).
     /// `push!(n)` is `PUSHn` for an immediate longer than a machine word.
     /// `push_value!` pushes a value of the frame after charging the base gas; for `GAS`
-    /// the value is the remaining gas after that charge. `MSTORE8` writes inside the paid
+    /// the value is the remaining gas after that charge. `MSTORE` past the paid memory does
+    /// what the table's `MSTORE` does after its static gas, in the same order: it takes the
+    /// two words off the stack, pays for the expansion with [`resize_memory`] (halting as
+    /// the table's instruction does when the gas does not cover it) and stores the word.
+    /// `MSTORE8` writes inside the paid
     /// memory only; `CALLDATALOAD` reads a word that lies wholly inside the input.
     ///
     /// # Safety
@@ -706,11 +710,28 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
                             }
                             let top = p.add(len - 1);
                             let offset = *top.cast::<u32>() as usize;
-                            if !fits_word(top)
-                                || num_words(offset.saturating_add(32))
-                                    > self.gas.memory().words_num
-                            {
+                            if !fits_word(top) {
                                 break 'table;
+                            }
+                            if num_words(offset.saturating_add(32)) > self.gas.memory().words_num {
+                                if cfg!(feature = "memory_limit") {
+                                    break 'table;
+                                }
+                                gas -= VERYLOW;
+                                len -= 2;
+                                write_back!();
+                                if !resize_memory(&mut self.gas, &mut self.memory, offset, 32) {
+                                    self.halt_memory_oog();
+                                    return;
+                                }
+                                gas = self.gas.low_word();
+                                let word = self.memory.word_ptr(offset);
+                                if word as usize % 4 == 0 {
+                                    sys::call(sys::REVCOPY, word, p.add(len).cast());
+                                } else {
+                                    self.memory.set_u256(offset, *p.add(len));
+                                }
+                                continue 'run;
                             }
                             let word = self.memory.word_ptr(offset);
                             if word as usize % 4 != 0 {
