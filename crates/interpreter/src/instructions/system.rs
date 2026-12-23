@@ -18,14 +18,19 @@ pub fn keccak256<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<
     popn_top!([offset], top, context.interpreter);
     let len = as_usize_or_fail!(context.interpreter, top);
     gas_or_fail!(context.interpreter, gas::keccak256_cost(len));
-    let hash = if len == 0 {
-        KECCAK_EMPTY
-    } else {
-        let from = as_usize_or_fail!(context.interpreter, offset);
-        resize_memory!(context.interpreter, from, len);
-        primitives::keccak256(context.interpreter.memory.slice_len(from, len).as_ref())
-    };
-    *top = hash.into();
+    if len == 0 {
+        *top = KECCAK_EMPTY.into();
+        return;
+    }
+    let from = as_usize_or_fail!(context.interpreter, offset);
+    resize_memory!(context.interpreter, from, len);
+    let input = context.interpreter.memory.slice_len(from, len);
+    #[cfg(feature = "keccak-memo")]
+    let word = crate::keccak_memo::keccak256_word(input.as_ref());
+    #[cfg(not(feature = "keccak-memo"))]
+    let word = primitives::keccak256(input.as_ref()).into();
+    drop(input);
+    *top = word;
 }
 
 /// Implements the ADDRESS instruction.

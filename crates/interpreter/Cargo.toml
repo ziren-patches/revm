@@ -56,3 +56,6 @@ memory_limit = []
 u256-sys = []
 # `Interpreter::run_mainnet` runs the frequent opcodes of the mainnet table in line.
 fast-loop = ["u256-sys"]
+# `KECCAK256` keeps the digests of 64-byte inputs in a table on the zkVM, where a repeated
+# hash costs a precompile call.
+keccak-memo = []

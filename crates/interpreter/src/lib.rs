@@ -28,6 +28,8 @@ pub mod interpreter;
 pub mod interpreter_action;
 /// Type traits and definitions for interpreter customization.
 pub mod interpreter_types;
+#[cfg(feature = "keccak-memo")]
+pub mod keccak_memo;
 /// 256-bit word operations as zkVM calls, or in software off the zkVM.
 #[cfg(feature = "u256-sys")]
 pub mod u256_sys;
