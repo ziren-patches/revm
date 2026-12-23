@@ -2,7 +2,7 @@
 
 /// Extended bytecode functionality.
 pub mod ext_bytecode;
-#[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+#[cfg(feature = "fast-loop")]
 mod fast;
 mod input;
 mod loop_control;
@@ -346,13 +346,6 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
         instruction_table: &InstructionTable<IW, H>,
         host: &mut H,
     ) -> InterpreterAction {
-        #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
-        if self.gas.remaining() >> 32 == 0
-            && self.runtime_flag.spec_id().is_enabled_in(SpecId::SHANGHAI)
-        {
-            self.run_fast(instruction_table, host);
-            return self.take_next_action();
-        }
         #[cfg(all(target_pointer_width = "32", target_endian = "little"))]
         if self.gas.remaining() >> 32 == 0 {
             while self.bytecode.is_not_end() {
@@ -364,6 +357,26 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
             self.step(instruction_table, host);
         }
         self.take_next_action()
+    }
+}
+
+impl<IW: InterpreterTypes> Interpreter<IW> {
+    /// Executes the interpreter until it returns or stops, with the instructions of the
+    /// mainnet table, [`crate::instructions::instruction_table`]: the result is that of
+    /// [`Self::run_plain`] with that table.
+    ///
+    /// With the feature `fast-loop`, a frame of Shanghai or later whose remaining gas is
+    /// below `2^32` runs in a loop that has the frequent opcodes in line.
+    #[inline]
+    pub fn run_mainnet<H: Host>(&mut self, host: &mut H) -> InterpreterAction {
+        #[cfg(feature = "fast-loop")]
+        if self.gas.remaining() >> 32 == 0
+            && self.runtime_flag.spec_id().is_enabled_in(SpecId::SHANGHAI)
+        {
+            self.run_fast(host);
+            return self.take_next_action();
+        }
+        self.run_plain(const { &crate::instructions::instruction_table::<IW, H>() }, host)
     }
 }
 

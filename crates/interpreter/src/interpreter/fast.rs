@@ -1,93 +1,141 @@
-//! The interpreter loop for the zkVM guest (feature `u256-sys`).
+//! The interpreter loop of the feature `fast-loop`.
 //!
-//! [`Interpreter::run_fast`] keeps the instruction pointer, the low word of
-//! the remaining gas and the stack length in locals, and runs the opcodes
-//! that make up most of a mainnet block in line: each is a few instructions
-//! around one 256-bit word call.  An arm here handles only the case in which
-//! the instruction succeeds; every other case (a stack error, not enough gas,
-//! a memory expansion, an operand the word call does not take) and every
-//! other opcode goes through the instruction table exactly as
-//! [`Interpreter::step`] does, after the locals are written back.
+//! [`Interpreter::run_fast`] keeps the instruction pointer, the low word of the remaining gas
+//! and the stack length in locals, and runs the opcodes that make up most of a mainnet block
+//! in line: each is a few instructions around one 256-bit word call ([`crate::u256_sys`]).
 //!
-//! The static gas of the arms repeats the instruction table's constants.
-//! The loop is compiled for the zkVM only, so no host test runs it: it is
-//! checked by executing blocks in the zkVM against their known state roots.
+//! An arm handles only the case in which its instruction succeeds and leaves the locals in
+//! the state the instruction of the mainnet table ([`instruction_table`]) would leave the
+//! interpreter in. In every other case (a stack error, not enough gas, a memory expansion,
+//! an operand the word call does not take) the arm changes nothing and the opcode goes
+//! through the mainnet table exactly as [`Interpreter::step`] runs it, after the locals are
+//! written back; so does every opcode without an arm.
+//!
+//! What the arms rely on:
+//!
+//! - The table is the mainnet one. The loop takes no table: it reads [`instruction_table`]
+//!   itself, and [`STATIC_GAS`] fails to compile when a static gas an arm charges differs
+//!   from the table's.
+//! - The fork is Shanghai or later (the caller checks), so `PUSH0` is live and no arm's
+//!   opcode is gated by a later fork.
+//! - The remaining gas is below `2^32` (the caller checks) and only falls while the loop
+//!   runs, so its low word is all of it.
+//! - The analysis of legacy bytecode has padded the bytecode with zero bytes that cover
+//!   the immediate of its last instruction and one `STOP` after it, as
+//!   [`Interpreter::step`] relies on. An arm reads the immediate of its own push; a
+//!   comparison reads the next opcode and, only when that is a `PUSH2`, the opcode after
+//!   that push's immediate; `PUSH2` reads the opcode after its immediate. All of these are
+//!   inside the padding.
+//! - The stack buffer holds [`STACK_LIMIT`] words, so the slot above a stack of fewer words
+//!   is writable.
+//! - A jump destination comes from the bitmap of the bytecode's analysis, the one
+//!   `is_valid_legacy_jump` reads; a taken jump charges the `JUMPDEST` it lands on and
+//!   continues after it, as the table's jumps do.
+//! - The memory holds `32 * words_num` bytes, `words_num` being the size the memory gas
+//!   has paid for, which `resize_memory` keeps.
+//!
+//! The loop is the same source on the zkVM and on a host; only the word calls differ.
 
 use crate::{
     instruction_context::InstructionContext,
+    instructions::{instruction_table, InstructionTable},
     interpreter::{num_words, Interpreter, STACK_LIMIT},
     interpreter_types::{InterpreterTypes, Jumps, LoopControl, MemoryTr, StackTr},
-    u256_sys as sys, Host, InstructionResult, InstructionTable,
+    u256_sys as sys, Host, InstructionResult,
 };
 use bytecode::opcode as op;
 use core::ptr::null;
 use primitives::U256;
 
-/// `x <- x * y mod m`, the modulus being the word after `y`; zero stands for `2^256`.
-const UINT256_MUL: u32 = 0x01_01_00_1D;
+/// The opcodes with an arm, as the word-sized values the loop dispatches on.
+mod code {
+    macro_rules! codes {
+        ($($name:ident),*) => {
+            $(pub const $name: usize = bytecode::opcode::$name as usize;)*
+        };
+    }
+    codes!(
+        POP, JUMPDEST, PUSH0, PUSH1, PUSH2, PUSH3, PUSH4, DUP1, DUP2, DUP3, DUP4, DUP5, DUP6,
+        DUP7, DUP8, DUP9, DUP10, DUP11, DUP12, DUP13, DUP14, DUP15, DUP16, SWAP1, SWAP2, SWAP3,
+        SWAP4, SWAP5, SWAP6, SWAP7, SWAP8, SWAP9, SWAP10, SWAP11, SWAP12, SWAP13, SWAP14, SWAP15,
+        SWAP16, ADD, SUB, AND, OR, XOR, SLT, SGT, SHL, SHR, SAR, NOT, SIGNEXTEND, MUL, LT, GT,
+        EQ, ISZERO, JUMP, MLOAD, MSTORE
+    );
+}
 
-// The opcodes the loop runs in line, as the word-sized values it dispatches on.
-const POP: usize = op::POP as usize;
-const JUMPDEST: usize = op::JUMPDEST as usize;
-const PUSH0: usize = op::PUSH0 as usize;
-const PUSH1: usize = op::PUSH1 as usize;
-const PUSH2: usize = op::PUSH2 as usize;
-const PUSH3: usize = op::PUSH3 as usize;
-const PUSH4: usize = op::PUSH4 as usize;
-const ADD: usize = op::ADD as usize;
-const SUB: usize = op::SUB as usize;
-const AND: usize = op::AND as usize;
-const OR: usize = op::OR as usize;
-const XOR: usize = op::XOR as usize;
-const SLT: usize = op::SLT as usize;
-const SGT: usize = op::SGT as usize;
-const SHL: usize = op::SHL as usize;
-const SHR: usize = op::SHR as usize;
-const SAR: usize = op::SAR as usize;
-const NOT: usize = op::NOT as usize;
-const SIGNEXTEND: usize = op::SIGNEXTEND as usize;
-const MUL: usize = op::MUL as usize;
-const LT: usize = op::LT as usize;
-const GT: usize = op::GT as usize;
-const EQ: usize = op::EQ as usize;
-const ISZERO: usize = op::ISZERO as usize;
-const JUMP: usize = op::JUMP as usize;
-const MLOAD: usize = op::MLOAD as usize;
-const MSTORE: usize = op::MSTORE as usize;
-const DUP1: usize = op::DUP1 as usize;
-const DUP2: usize = op::DUP2 as usize;
-const DUP3: usize = op::DUP3 as usize;
-const DUP4: usize = op::DUP4 as usize;
-const DUP5: usize = op::DUP5 as usize;
-const DUP6: usize = op::DUP6 as usize;
-const DUP7: usize = op::DUP7 as usize;
-const DUP8: usize = op::DUP8 as usize;
-const DUP9: usize = op::DUP9 as usize;
-const DUP10: usize = op::DUP10 as usize;
-const DUP11: usize = op::DUP11 as usize;
-const DUP12: usize = op::DUP12 as usize;
-const DUP13: usize = op::DUP13 as usize;
-const DUP14: usize = op::DUP14 as usize;
-const DUP15: usize = op::DUP15 as usize;
-const DUP16: usize = op::DUP16 as usize;
-const SWAP1: usize = op::SWAP1 as usize;
-const SWAP2: usize = op::SWAP2 as usize;
-const SWAP3: usize = op::SWAP3 as usize;
-const SWAP4: usize = op::SWAP4 as usize;
-const SWAP5: usize = op::SWAP5 as usize;
-const SWAP6: usize = op::SWAP6 as usize;
-const SWAP7: usize = op::SWAP7 as usize;
-const SWAP8: usize = op::SWAP8 as usize;
-const SWAP9: usize = op::SWAP9 as usize;
-const SWAP10: usize = op::SWAP10 as usize;
-const SWAP11: usize = op::SWAP11 as usize;
-const SWAP12: usize = op::SWAP12 as usize;
-const SWAP13: usize = op::SWAP13 as usize;
-const SWAP14: usize = op::SWAP14 as usize;
-const SWAP15: usize = op::SWAP15 as usize;
-const SWAP16: usize = op::SWAP16 as usize;
+/// The static gas of `opcode` in the mainnet table.
+const fn table_gas(opcode: u8) -> u32 {
+    instruction_table::<crate::interpreter::EthInterpreter, crate::host::DummyHost>()
+        [opcode as usize]
+        .static_gas_word()
+}
+
+const BASE: u32 = 2;
+const VERYLOW: u32 = 3;
+const LOW: u32 = 5;
+const MID: u32 = 8;
+const HIGH: u32 = 10;
+const JUMPDEST: u32 = 1;
+/// `PUSH2`, `JUMP` and the `JUMPDEST` jumped to.
+const PUSH2_JUMP: u32 = VERYLOW + MID + JUMPDEST;
+/// `JUMP` and the `JUMPDEST` jumped to.
+const JUMP_DEST: u32 = MID + JUMPDEST;
+/// `PUSH2` and `JUMPI`.
+const PUSH2_JUMPI: u32 = VERYLOW + HIGH;
+/// A comparison, `PUSH2` and `JUMPI`.
+const CMP_PUSH2_JUMPI: u32 = VERYLOW + PUSH2_JUMPI;
+
+/// The static gas the arms charge is the mainnet table's, for every opcode with an arm
+/// and for the `JUMPI` of the fused branches: the crate compiles only when it is.
+const STATIC_GAS: () = {
+    let mut opcode = op::PUSH1;
+    while opcode <= op::PUSH4 {
+        assert!(table_gas(opcode) == VERYLOW);
+        opcode += 1;
+    }
+    let mut opcode = op::DUP1;
+    while opcode <= op::SWAP16 {
+        assert!(table_gas(opcode) == VERYLOW);
+        opcode += 1;
+    }
+    let verylow = [
+        op::ADD,
+        op::SUB,
+        op::AND,
+        op::OR,
+        op::XOR,
+        op::NOT,
+        op::LT,
+        op::GT,
+        op::SLT,
+        op::SGT,
+        op::EQ,
+        op::ISZERO,
+        op::SHL,
+        op::SHR,
+        op::SAR,
+        op::MLOAD,
+        op::MSTORE,
+    ];
+    let mut i = 0;
+    while i < verylow.len() {
+        assert!(table_gas(verylow[i]) == VERYLOW);
+        i += 1;
+    }
+    assert!(table_gas(op::POP) == BASE);
+    assert!(table_gas(op::PUSH0) == BASE);
+    assert!(table_gas(op::MUL) == LOW);
+    assert!(table_gas(op::SIGNEXTEND) == LOW);
+    assert!(table_gas(op::JUMP) == MID);
+    assert!(table_gas(op::JUMPI) == HIGH);
+    assert!(table_gas(op::JUMPDEST) == JUMPDEST);
+};
 
 /// Whether the word is below `2^32`.
+///
+/// # Safety
+///
+/// `w` must point at a word.
 #[inline(always)]
 unsafe fn fits_word(w: *const U256) -> bool {
     let l = w.cast::<u32>();
@@ -95,17 +143,41 @@ unsafe fn fits_word(w: *const U256) -> bool {
 }
 
 impl<IW: InterpreterTypes> Interpreter<IW> {
-    /// Runs until the frame stops.  The caller has checked that the remaining
-    /// gas fits a word and that the fork is Shanghai or later.
+    /// Runs the frame until it stops, with the instructions of the mainnet table.
+    ///
+    /// The caller has checked that the remaining gas is below `2^32` and that the fork is
+    /// Shanghai or later.
+    ///
+    /// In the loop `ip` points after the opcode being run, `gas` is the remaining gas, `p`
+    /// the first stack word and `len` the stack length; the interpreter's own copies are
+    /// stale until an arm leaves through the table or halts. `valid!(t)` is
+    /// `is_valid_legacy_jump(t)`. `branch_to!(imm)` is the taken branch of a fused `PUSH2`
+    /// `JUMPI` whose immediate is at `imm`, the gas of the pair already charged: it halts as
+    /// `JUMPI` does on a destination that is not a `JUMPDEST`, and else charges the
+    /// `JUMPDEST` and continues after it. `compare!` runs a comparison of `n` words whose
+    /// result goes to the lowest of them; when `PUSH2` and `JUMPI` follow and the push has
+    /// room, the three run as one and the branch reads the result from the call. `MUL`
+    /// zeroes the free word above the top, which the call reads as the modulus `2^256`.
+    /// `SIGNEXTEND` of byte `b < 31` overwrites the popped word with the shift `248 - 8 b`
+    /// and shifts `x` left and then right arithmetically by it. One arm per opcode keeps
+    /// the dispatch single: an arm shared by several opcodes would dispatch again.
+    /// The opcode is dispatched as a word and the arms name every byte value, the ones
+    /// without an arm of their own in one list: the dispatch is then one table lookup
+    /// without a range test, and the default arm cannot be reached (a debug build asserts
+    /// it, and the differential test runs every byte value).
+    ///
+    /// # Safety
+    ///
+    /// Sound under the conditions of the module documentation: every read through `ip` is
+    /// within the padded bytecode, every stack access is below the limit and at or below
+    /// the depth the arm has checked, and a memory word is taken only inside the paid size.
     #[inline(never)]
-    pub(crate) fn run_fast<H: Host + ?Sized>(
-        &mut self,
-        table: &InstructionTable<IW, H>,
-        host: &mut H,
-    ) {
+    pub(crate) fn run_fast<H: Host>(&mut self, host: &mut H) {
+        let () = STATIC_GAS;
         if !self.bytecode.is_not_end() {
             return;
         }
+        let table: &InstructionTable<IW, H> = const { &instruction_table::<IW, H>() };
         let (bits, bits_len) = self.bytecode.jump_bits();
         let code = self.bytecode.code_ptr();
         let mut p: *mut U256 = self.stack.as_mut_ptr();
@@ -118,40 +190,36 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
                 $t < bits_len && (*bits.add($t >> 3) >> ($t & 7)) & 1 != 0
             };
         }
-        macro_rules! halt {
-            ($result:expr) => {{
+        macro_rules! write_back {
+            () => {{
                 self.gas.set_low_word(gas);
                 self.bytecode.set_ip(ip);
                 self.stack.set_len(len);
-                self.halt($result);
-                return;
             }};
         }
-        // The taken branch of a fused PUSH2 JUMPI whose immediate is at `$imm`:
-        // the destination must be a JUMPDEST, whose gas is charged here.
         macro_rules! branch_to {
             ($imm:expr) => {{
                 let target = ((*$imm as usize) << 8) | *$imm.add(1) as usize;
                 if !(valid!(target)) {
-                    halt!(InstructionResult::InvalidJump);
+                    write_back!();
+                    self.halt(InstructionResult::InvalidJump);
+                    return;
                 }
-                if gas < 1 {
-                    gas = gas.wrapping_sub(1);
-                    halt!(InstructionResult::OutOfGas);
+                if gas < JUMPDEST {
+                    write_back!();
+                    self.halt_oog();
+                    return;
                 }
-                gas -= 1;
+                gas -= JUMPDEST;
                 ip = code.add(target + 1);
             }};
         }
-
-        // One arm per opcode, each with its own word call: an arm shared by
-        // several opcodes would dispatch a second time on the opcode.
         macro_rules! dup {
             ($l:lifetime, $n:expr) => {{
-                if gas < 3 || len < $n || len >= STACK_LIMIT {
+                if gas < VERYLOW || len < $n || len >= STACK_LIMIT {
                     break $l;
                 }
-                gas -= 3;
+                gas -= VERYLOW;
                 let top = p.add(len);
                 sys::call(sys::COPY, top.cast(), top.sub($n).cast());
                 len += 1;
@@ -159,41 +227,36 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
         }
         macro_rules! swap {
             ($l:lifetime, $n:expr) => {{
-                if gas < 3 || len <= $n {
+                if gas < VERYLOW || len <= $n {
                     break $l;
                 }
-                gas -= 3;
+                gas -= VERYLOW;
                 let top = p.add(len - 1);
                 sys::call(sys::SWAP, top.cast(), top.sub($n).cast());
             }};
         }
         macro_rules! binop {
             ($l:lifetime, $call:expr) => {{
-                if gas < 3 || len < 2 {
+                if gas < VERYLOW || len < 2 {
                     break $l;
                 }
-                gas -= 3;
+                gas -= VERYLOW;
                 len -= 1;
                 sys::call($call, p.add(len - 1).cast(), p.add(len).cast());
             }};
         }
-        // A comparison of `$operands` words, its result in the lowest of
-        // them; a PUSH2 JUMPI that follows is run with it and reads the
-        // result from the call.
         macro_rules! compare {
             ($l:lifetime, $call:expr, $operands:expr) => {{
-                if gas < 3 || len < $operands {
+                if gas < VERYLOW || len < $operands {
                     break $l;
                 }
                 let x = p.add(len - $operands);
                 let y: *const U256 = if $operands == 1 { null() } else { p.add(len - 1) };
-                // The result slot is `x`; a PUSH2 needs room above it.
                 if *ip == op::PUSH2 && *ip.add(3) == op::JUMPI && len - $operands < STACK_LIMIT - 1 {
-                    // The comparison (3), PUSH2 (3) and JUMPI (10).
-                    if gas < 16 {
+                    if gas < CMP_PUSH2_JUMPI {
                         break $l;
                     }
-                    gas -= 16;
+                    gas -= CMP_PUSH2_JUMPI;
                     len -= $operands;
                     if sys::compare($call, x.cast(), y.cast()) {
                         branch_to!(ip.add(1));
@@ -201,7 +264,7 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
                         ip = ip.add(4);
                     }
                 } else {
-                    gas -= 3;
+                    gas -= VERYLOW;
                     len -= $operands - 1;
                     sys::call($call, x.cast(), y.cast());
                 }
@@ -209,65 +272,58 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
         }
 
         'run: loop {
-            // SAFETY: the bytecode is padded past its end, the stack buffer
-            // holds `STACK_LIMIT` words, and each arm checks the stack depth
-            // it reads and writes.
             unsafe {
-                // A word-sized opcode: a byte-sized one is sign extended for
-                // the range tests of the dispatch, a costly instruction to prove.
                 let opcode = *ip as usize;
                 ip = ip.add(1);
                 'table: {
                     match opcode {
-                        POP => {
-                            if gas < 2 || len < 1 {
+                        code::POP => {
+                            if gas < BASE || len < 1 {
                                 break 'table;
                             }
-                            gas -= 2;
+                            gas -= BASE;
                             len -= 1;
                         }
-                        JUMPDEST => {
-                            if gas < 1 {
+                        code::JUMPDEST => {
+                            if gas < JUMPDEST {
                                 break 'table;
                             }
-                            gas -= 1;
+                            gas -= JUMPDEST;
                         }
-                        PUSH0 => {
-                            if gas < 2 || len >= STACK_LIMIT {
+                        code::PUSH0 => {
+                            if gas < BASE || len >= STACK_LIMIT {
                                 break 'table;
                             }
-                            gas -= 2;
+                            gas -= BASE;
                             sys::set(p.add(len).cast(), 0);
                             len += 1;
                         }
-                        PUSH1 => {
-                            if gas < 3 || len >= STACK_LIMIT {
+                        code::PUSH1 => {
+                            if gas < VERYLOW || len >= STACK_LIMIT {
                                 break 'table;
                             }
-                            gas -= 3;
+                            gas -= VERYLOW;
                             sys::set(p.add(len).cast(), *ip as u32);
                             ip = ip.add(1);
                             len += 1;
                         }
-                        PUSH2 => {
-                            if gas < 3 || len >= STACK_LIMIT {
+                        code::PUSH2 => {
+                            if gas < VERYLOW || len >= STACK_LIMIT {
                                 break 'table;
                             }
                             let target = ((*ip as usize) << 8) | *ip.add(1) as usize;
                             let next = *ip.add(2);
                             if next == op::JUMP {
-                                // PUSH2 (3), JUMP (8) and the JUMPDEST (1).
-                                if gas < 12 || !(valid!(target)) {
+                                if gas < PUSH2_JUMP || !(valid!(target)) {
                                     break 'table;
                                 }
-                                gas -= 12;
+                                gas -= PUSH2_JUMP;
                                 ip = code.add(target + 1);
                             } else if next == op::JUMPI && len >= 1 {
-                                // PUSH2 (3) and JUMPI (10).
-                                if gas < 13 {
+                                if gas < PUSH2_JUMPI {
                                     break 'table;
                                 }
-                                gas -= 13;
+                                gas -= PUSH2_JUMPI;
                                 len -= 1;
                                 if sys::compare(sys::ISZERO, p.add(len).cast(), null()) {
                                     ip = ip.add(3);
@@ -275,25 +331,25 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
                                     branch_to!(ip);
                                 }
                             } else {
-                                gas -= 3;
+                                gas -= VERYLOW;
                                 sys::set(p.add(len).cast(), target as u32);
                                 ip = ip.add(2);
                                 len += 1;
                             }
                         }
-                        PUSH3 => {
-                            if gas < 3 || len >= STACK_LIMIT {
+                        code::PUSH3 => {
+                            if gas < VERYLOW || len >= STACK_LIMIT {
                                 break 'table;
                             }
                             let value =
                                 ((*ip as u32) << 16) | ((*ip.add(1) as u32) << 8) | *ip.add(2) as u32;
-                            gas -= 3;
+                            gas -= VERYLOW;
                             sys::set(p.add(len).cast(), value);
                             ip = ip.add(3);
                             len += 1;
                         }
-                        PUSH4 => {
-                            if gas < 3 || len >= STACK_LIMIT {
+                        code::PUSH4 => {
+                            if gas < VERYLOW || len >= STACK_LIMIT {
                                 break 'table;
                             }
                             let value = ((*ip as u32) << 24)
@@ -303,95 +359,90 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
                             if value >= sys::ARG_BOUND {
                                 break 'table;
                             }
-                            gas -= 3;
+                            gas -= VERYLOW;
                             sys::set(p.add(len).cast(), value);
                             ip = ip.add(4);
                             len += 1;
                         }
-                        DUP1 => dup!('table, 1),
-                        DUP2 => dup!('table, 2),
-                        DUP3 => dup!('table, 3),
-                        DUP4 => dup!('table, 4),
-                        DUP5 => dup!('table, 5),
-                        DUP6 => dup!('table, 6),
-                        DUP7 => dup!('table, 7),
-                        DUP8 => dup!('table, 8),
-                        DUP9 => dup!('table, 9),
-                        DUP10 => dup!('table, 10),
-                        DUP11 => dup!('table, 11),
-                        DUP12 => dup!('table, 12),
-                        DUP13 => dup!('table, 13),
-                        DUP14 => dup!('table, 14),
-                        DUP15 => dup!('table, 15),
-                        DUP16 => dup!('table, 16),
-                        SWAP1 => swap!('table, 1),
-                        SWAP2 => swap!('table, 2),
-                        SWAP3 => swap!('table, 3),
-                        SWAP4 => swap!('table, 4),
-                        SWAP5 => swap!('table, 5),
-                        SWAP6 => swap!('table, 6),
-                        SWAP7 => swap!('table, 7),
-                        SWAP8 => swap!('table, 8),
-                        SWAP9 => swap!('table, 9),
-                        SWAP10 => swap!('table, 10),
-                        SWAP11 => swap!('table, 11),
-                        SWAP12 => swap!('table, 12),
-                        SWAP13 => swap!('table, 13),
-                        SWAP14 => swap!('table, 14),
-                        SWAP15 => swap!('table, 15),
-                        SWAP16 => swap!('table, 16),
-                        ADD => binop!('table, sys::ADD),
-                        SUB => binop!('table, sys::SUB),
-                        AND => binop!('table, sys::AND),
-                        OR => binop!('table, sys::OR),
-                        XOR => binop!('table, sys::XOR),
-                        SLT => binop!('table, sys::SLT),
-                        SGT => binop!('table, sys::SGT),
-                        SHL => binop!('table, sys::SHL),
-                        SHR => binop!('table, sys::SHR),
-                        SAR => binop!('table, sys::SAR),
-                        NOT => {
-                            if gas < 3 || len < 1 {
+                        code::DUP1 => dup!('table, 1),
+                        code::DUP2 => dup!('table, 2),
+                        code::DUP3 => dup!('table, 3),
+                        code::DUP4 => dup!('table, 4),
+                        code::DUP5 => dup!('table, 5),
+                        code::DUP6 => dup!('table, 6),
+                        code::DUP7 => dup!('table, 7),
+                        code::DUP8 => dup!('table, 8),
+                        code::DUP9 => dup!('table, 9),
+                        code::DUP10 => dup!('table, 10),
+                        code::DUP11 => dup!('table, 11),
+                        code::DUP12 => dup!('table, 12),
+                        code::DUP13 => dup!('table, 13),
+                        code::DUP14 => dup!('table, 14),
+                        code::DUP15 => dup!('table, 15),
+                        code::DUP16 => dup!('table, 16),
+                        code::SWAP1 => swap!('table, 1),
+                        code::SWAP2 => swap!('table, 2),
+                        code::SWAP3 => swap!('table, 3),
+                        code::SWAP4 => swap!('table, 4),
+                        code::SWAP5 => swap!('table, 5),
+                        code::SWAP6 => swap!('table, 6),
+                        code::SWAP7 => swap!('table, 7),
+                        code::SWAP8 => swap!('table, 8),
+                        code::SWAP9 => swap!('table, 9),
+                        code::SWAP10 => swap!('table, 10),
+                        code::SWAP11 => swap!('table, 11),
+                        code::SWAP12 => swap!('table, 12),
+                        code::SWAP13 => swap!('table, 13),
+                        code::SWAP14 => swap!('table, 14),
+                        code::SWAP15 => swap!('table, 15),
+                        code::SWAP16 => swap!('table, 16),
+                        code::ADD => binop!('table, sys::ADD),
+                        code::SUB => binop!('table, sys::SUB),
+                        code::AND => binop!('table, sys::AND),
+                        code::OR => binop!('table, sys::OR),
+                        code::XOR => binop!('table, sys::XOR),
+                        code::SLT => binop!('table, sys::SLT),
+                        code::SGT => binop!('table, sys::SGT),
+                        code::SHL => binop!('table, sys::SHL),
+                        code::SHR => binop!('table, sys::SHR),
+                        code::SAR => binop!('table, sys::SAR),
+                        code::NOT => {
+                            if gas < VERYLOW || len < 1 {
                                 break 'table;
                             }
-                            gas -= 3;
+                            gas -= VERYLOW;
                             sys::call(sys::NOT, p.add(len - 1).cast(), null());
                         }
-                        SIGNEXTEND => {
-                            if gas < 5 || len < 2 {
+                        code::SIGNEXTEND => {
+                            if gas < LOW || len < 2 {
                                 break 'table;
                             }
                             let ext = p.add(len - 1);
                             if !fits_word(ext) || *ext.cast::<u32>() >= 31 {
                                 break 'table;
                             }
-                            gas -= 5;
+                            gas -= LOW;
                             len -= 1;
-                            // The popped word becomes the shift that puts the
-                            // sign bit, `8 ext + 7`, at the top of `x`.
                             *ext.cast::<u32>() = 248 - 8 * *ext.cast::<u32>();
                             let x = p.add(len - 1);
                             sys::call(sys::SHL, x.cast(), ext.cast());
                             sys::call(sys::SAR, x.cast(), ext.cast());
                         }
-                        MUL => {
-                            // The word above the top is free: zeroed, it is the
-                            // modulus `2^256` the call reads after `y`.
-                            if gas < 5 || len < 2 || len >= STACK_LIMIT {
+                        code::MUL => {
+                            if gas < LOW || len < 2 || len >= STACK_LIMIT {
                                 break 'table;
                             }
-                            gas -= 5;
+                            gas -= LOW;
                             p.add(len).write(U256::ZERO);
                             len -= 1;
-                            sys::call(UINT256_MUL, p.add(len - 1).cast(), p.add(len).cast());
+                            sys::call(sys::MUL_MOD, p.add(len - 1).cast(), p.add(len).cast());
                         }
-                        LT => compare!('table, sys::LT, 2),
-                        GT => compare!('table, sys::GT, 2),
-                        EQ => compare!('table, sys::EQ, 2),
-                        ISZERO => compare!('table, sys::ISZERO, 1),
-                        JUMP => {
-                            // JUMP (8) and the JUMPDEST (1).
-                            if gas < 9 || len < 1 {
+                        code::LT => compare!('table, sys::LT, 2),
+                        code::GT => compare!('table, sys::GT, 2),
+                        code::EQ => compare!('table, sys::EQ, 2),
+                        code::ISZERO => compare!('table, sys::ISZERO, 1),
+                        code::JUMP => {
+                            if gas < JUMP_DEST || len < 1 {
                                 break 'table;
                             }
                             let word = p.add(len - 1);
@@ -399,12 +450,12 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
                             if !fits_word(word) || !(valid!(target)) {
                                 break 'table;
                             }
-                            gas -= 9;
+                            gas -= JUMP_DEST;
                             len -= 1;
                             ip = code.add(target + 1);
                         }
-                        MLOAD => {
-                            if gas < 3 || len < 1 {
+                        code::MLOAD => {
+                            if gas < VERYLOW || len < 1 {
                                 break 'table;
                             }
                             let top = p.add(len - 1);
@@ -418,11 +469,11 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
                             if word as usize % 4 != 0 {
                                 break 'table;
                             }
-                            gas -= 3;
+                            gas -= VERYLOW;
                             sys::call(sys::REVCOPY, top.cast(), word);
                         }
-                        MSTORE => {
-                            if gas < 3 || len < 2 {
+                        code::MSTORE => {
+                            if gas < VERYLOW || len < 2 {
                                 break 'table;
                             }
                             let top = p.add(len - 1);
@@ -436,45 +487,43 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
                             if word as usize % 4 != 0 {
                                 break 'table;
                             }
-                            gas -= 3;
+                            gas -= VERYLOW;
                             len -= 2;
                             sys::call(sys::REVCOPY, word, p.add(len).cast());
                         }
-                        // Every other opcode, by value: with all 256 values named the
-                        // dispatch is one table lookup without a range test.
-                          0x00 | 0x04 | 0x05 | 0x06 | 0x07 | 0x08 | 0x09 | 0x0a | 0x0c
-                        | 0x0d | 0x0e | 0x0f | 0x1a | 0x1e | 0x1f | 0x20 | 0x21 | 0x22 | 0x23
-                        | 0x24 | 0x25 | 0x26 | 0x27 | 0x28 | 0x29 | 0x2a | 0x2b | 0x2c | 0x2d
-                        | 0x2e | 0x2f | 0x30 | 0x31 | 0x32 | 0x33 | 0x34 | 0x35 | 0x36 | 0x37
-                        | 0x38 | 0x39 | 0x3a | 0x3b | 0x3c | 0x3d | 0x3e | 0x3f | 0x40 | 0x41
-                        | 0x42 | 0x43 | 0x44 | 0x45 | 0x46 | 0x47 | 0x48 | 0x49 | 0x4a | 0x4b
-                        | 0x4c | 0x4d | 0x4e | 0x4f | 0x53 | 0x54 | 0x55 | 0x57 | 0x58 | 0x59
-                        | 0x5a | 0x5c | 0x5d | 0x5e | 0x64 | 0x65 | 0x66 | 0x67 | 0x68 | 0x69
-                        | 0x6a | 0x6b | 0x6c | 0x6d | 0x6e | 0x6f | 0x70 | 0x71 | 0x72 | 0x73
-                        | 0x74 | 0x75 | 0x76 | 0x77 | 0x78 | 0x79 | 0x7a | 0x7b | 0x7c | 0x7d
-                        | 0x7e | 0x7f | 0xa0 | 0xa1 | 0xa2 | 0xa3 | 0xa4 | 0xa5 | 0xa6 | 0xa7
-                        | 0xa8 | 0xa9 | 0xaa | 0xab | 0xac | 0xad | 0xae | 0xaf | 0xb0 | 0xb1
-                        | 0xb2 | 0xb3 | 0xb4 | 0xb5 | 0xb6 | 0xb7 | 0xb8 | 0xb9 | 0xba | 0xbb
-                        | 0xbc | 0xbd | 0xbe | 0xbf | 0xc0 | 0xc1 | 0xc2 | 0xc3 | 0xc4 | 0xc5
-                        | 0xc6 | 0xc7 | 0xc8 | 0xc9 | 0xca | 0xcb | 0xcc | 0xcd | 0xce | 0xcf
-                        | 0xd0 | 0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 | 0xd8 | 0xd9
-                        | 0xda | 0xdb | 0xdc | 0xdd | 0xde | 0xdf | 0xe0 | 0xe1 | 0xe2 | 0xe3
-                        | 0xe4 | 0xe5 | 0xe6 | 0xe7 | 0xe8 | 0xe9 | 0xea | 0xeb | 0xec | 0xed
-                        | 0xee | 0xef | 0xf0 | 0xf1 | 0xf2 | 0xf3 | 0xf4 | 0xf5 | 0xf6 | 0xf7
-                        | 0xf8 | 0xf9 | 0xfa | 0xfb | 0xfc | 0xfd | 0xfe | 0xff => break 'table,
-                        // SAFETY: the opcode is a byte, and the arms name every byte.
-                        _ => core::hint::unreachable_unchecked(),
+                        0x00 | 0x04 | 0x05 | 0x06 | 0x07 | 0x08 | 0x09 | 0x0a | 0x0c | 0x0d |
+                        0x0e | 0x0f | 0x1a | 0x1e | 0x1f | 0x20 | 0x21 | 0x22 | 0x23 | 0x24 |
+                        0x25 | 0x26 | 0x27 | 0x28 | 0x29 | 0x2a | 0x2b | 0x2c | 0x2d | 0x2e |
+                        0x2f | 0x30 | 0x31 | 0x32 | 0x33 | 0x34 | 0x35 | 0x36 | 0x37 | 0x38 |
+                        0x39 | 0x3a | 0x3b | 0x3c | 0x3d | 0x3e | 0x3f | 0x40 | 0x41 | 0x42 |
+                        0x43 | 0x44 | 0x45 | 0x46 | 0x47 | 0x48 | 0x49 | 0x4a | 0x4b | 0x4c |
+                        0x4d | 0x4e | 0x4f | 0x53 | 0x54 | 0x55 | 0x57 | 0x58 | 0x59 | 0x5a |
+                        0x5c | 0x5d | 0x5e | 0x64 | 0x65 | 0x66 | 0x67 | 0x68 | 0x69 | 0x6a |
+                        0x6b | 0x6c | 0x6d | 0x6e | 0x6f | 0x70 | 0x71 | 0x72 | 0x73 | 0x74 |
+                        0x75 | 0x76 | 0x77 | 0x78 | 0x79 | 0x7a | 0x7b | 0x7c | 0x7d | 0x7e |
+                        0x7f | 0xa0 | 0xa1 | 0xa2 | 0xa3 | 0xa4 | 0xa5 | 0xa6 | 0xa7 | 0xa8 |
+                        0xa9 | 0xaa | 0xab | 0xac | 0xad | 0xae | 0xaf | 0xb0 | 0xb1 | 0xb2 |
+                        0xb3 | 0xb4 | 0xb5 | 0xb6 | 0xb7 | 0xb8 | 0xb9 | 0xba | 0xbb | 0xbc |
+                        0xbd | 0xbe | 0xbf | 0xc0 | 0xc1 | 0xc2 | 0xc3 | 0xc4 | 0xc5 | 0xc6 |
+                        0xc7 | 0xc8 | 0xc9 | 0xca | 0xcb | 0xcc | 0xcd | 0xce | 0xcf | 0xd0 |
+                        0xd1 | 0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xd7 | 0xd8 | 0xd9 | 0xda |
+                        0xdb | 0xdc | 0xdd | 0xde | 0xdf | 0xe0 | 0xe1 | 0xe2 | 0xe3 | 0xe4 |
+                        0xe5 | 0xe6 | 0xe7 | 0xe8 | 0xe9 | 0xea | 0xeb | 0xec | 0xed | 0xee |
+                        0xef | 0xf0 | 0xf1 | 0xf2 | 0xf3 | 0xf4 | 0xf5 | 0xf6 | 0xf7 | 0xf8 |
+                        0xf9 | 0xfa | 0xfb | 0xfc | 0xfd | 0xfe | 0xff => break 'table,
+                        _ => {
+                            debug_assert!(false, "opcode {opcode:#x} is in no arm");
+                            core::hint::unreachable_unchecked()
+                        }
                     }
                     continue 'run;
                 }
 
-                // The instruction table, as `Interpreter::step` runs it.
                 let instruction = table.get_unchecked(opcode);
                 let cost = instruction.static_gas_word();
                 let oog = gas < cost;
-                self.gas.set_low_word(gas.wrapping_sub(cost));
-                self.bytecode.set_ip(ip);
-                self.stack.set_len(len);
+                gas = gas.wrapping_sub(cost);
+                write_back!();
                 if oog {
                     return self.halt_oog();
                 }

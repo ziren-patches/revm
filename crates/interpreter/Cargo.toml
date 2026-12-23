@@ -51,5 +51,8 @@ serde = [
 arbitrary = ["std", "primitives/arbitrary"]
 # TODO : Should be set from Context or from crate that consumes this PR.
 memory_limit = []
-# 256-bit word operations as zkVM calls, proved by the zkVM's 256-bit word chips (zkVM target only).
+# 256-bit word operations as zkVM calls, proved by the zkVM's 256-bit word chips; computed in
+# software on any other target, which is how the paths that make the calls are tested.
 u256-sys = []
+# `Interpreter::run_mainnet` runs the frequent opcodes of the mainnet table in line.
+fast-loop = ["u256-sys"]

@@ -91,6 +91,9 @@ dev = [
 	"optional_no_base_fee",
 ]
 memory_limit = ["context/memory_limit", "interpreter/memory_limit"]
+# The 256-bit word calls and the in-line interpreter loop of `revm-interpreter`.
+u256-sys = ["interpreter/u256-sys"]
+fast-loop = ["interpreter/fast-loop"]
 optional_balance_check = ["context/optional_balance_check"]
 optional_block_gas_limit = ["context/optional_block_gas_limit"]
 optional_eip3541 = ["context/optional_eip3541"]

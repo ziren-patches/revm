@@ -43,6 +43,8 @@ csv = "1.1.6"
 [features]
 # Optionally enable gmp because it doesn't work on i686 github actions runners
 gmp = ["revm/gmp"]
+# Runs the tests with the 256-bit word calls in software and the in-line interpreter loop.
+fast-loop = ["revm/fast-loop"]
 
 [[bench]]
 name = "evm"

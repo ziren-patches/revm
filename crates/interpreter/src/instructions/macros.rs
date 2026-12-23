@@ -280,7 +280,7 @@ macro_rules! as_usize_or_fail_ret {
 }
 
 /// Pops the top word and combines it into the next one with a single zkVM call.
-#[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+#[cfg(feature = "u256-sys")]
 #[macro_export]
 #[collapse_debuginfo(yes)]
 macro_rules! binop_sys {
@@ -300,7 +300,7 @@ macro_rules! binop_sys {
 }
 
 /// Rewrites the top word with a single zkVM call.
-#[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+#[cfg(feature = "u256-sys")]
 #[macro_export]
 #[collapse_debuginfo(yes)]
 macro_rules! unop_sys {
@@ -319,8 +319,9 @@ macro_rules! unop_sys {
 }
 
 /// A comparison of the two top words: the call writes the 0/1 result over the second word,
-/// and when PUSH2 and JUMPI follow the branch reads it from there.
-#[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+/// and when PUSH2 and JUMPI follow the branch reads it from there. In that fused branch the
+/// stack holds fewer words than the limit once an operand is popped, so the PUSH2 has room.
+#[cfg(feature = "u256-sys")]
 #[macro_export]
 #[collapse_debuginfo(yes)]
 macro_rules! cmp_sys {
@@ -335,8 +336,6 @@ macro_rules! cmp_sys {
             let p = $interpreter.stack.as_mut_ptr();
             let (x, y) = (p.add(len - 2), p.add(len - 1));
             if $crate::instructions::control::cond_jump_follows($interpreter) {
-                // The fused branch: the stack holds one word fewer than the
-                // limit once the operand is popped, so the PUSH2 has room.
                 if $crate::instructions::control::cond_jump_charge($interpreter) {
                     return;
                 }
