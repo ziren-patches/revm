@@ -61,12 +61,12 @@ fn div_rem_short(a: &U256, b: &U256, want_rem: bool) -> Option<U256> {
 
 /// Implements the ADD instruction - adds two values from stack.
 pub fn add<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, WIRE>) {
-    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    #[cfg(feature = "u256-sys")]
     {
         binop_sys!(context.interpreter, crate::u256_sys::ADD);
         return;
     }
-    #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
+    #[cfg(not(feature = "u256-sys"))]
     {
         //gas!(context.interpreter, gas::VERYLOW);
         popn_top!([op1], op2, context.interpreter);
@@ -83,12 +83,12 @@ pub fn mul<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H,
 
 /// Implements the SUB instruction - subtracts two values from stack.
 pub fn sub<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, WIRE>) {
-    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    #[cfg(feature = "u256-sys")]
     {
         binop_sys!(context.interpreter, crate::u256_sys::SUB);
         return;
     }
-    #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
+    #[cfg(not(feature = "u256-sys"))]
     {
         //gas!(context.interpreter, gas::VERYLOW);
         popn_top!([op1], op2, context.interpreter);

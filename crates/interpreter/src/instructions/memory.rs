@@ -12,7 +12,7 @@ use crate::InstructionContext;
 /// Loads a 32-byte word from memory.
 pub fn mload<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, WIRE>) {
     //gas!(context.interpreter, gas::VERYLOW);
-    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    #[cfg(feature = "u256-sys")]
     {
         let len = context.interpreter.stack.len();
         if len < 1 {
@@ -33,7 +33,7 @@ pub fn mload<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, 
         }
         return;
     }
-    #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
+    #[cfg(not(feature = "u256-sys"))]
     {
         popn_top!([], top, context.interpreter);
         let offset = as_usize_or_fail!(context.interpreter, top);
@@ -47,7 +47,7 @@ pub fn mload<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, 
 /// Stores a 32-byte word to memory.
 pub fn mstore<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, WIRE>) {
     //gas!(context.interpreter, gas::VERYLOW);
-    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    #[cfg(feature = "u256-sys")]
     {
         let len = context.interpreter.stack.len();
         if len < 2 {
@@ -70,7 +70,7 @@ pub fn mstore<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_,
         }
         return;
     }
-    #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
+    #[cfg(not(feature = "u256-sys"))]
     {
         popn!([offset, value], context.interpreter);
         let offset = as_usize_or_fail!(context.interpreter, offset);

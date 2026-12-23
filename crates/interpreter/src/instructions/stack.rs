@@ -21,7 +21,7 @@ pub fn pop<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H,
 pub fn push0<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, H, WIRE>) {
     check!(context.interpreter, SHANGHAI);
     //gas!(context.interpreter, gas::BASE);
-    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    #[cfg(feature = "u256-sys")]
     {
         let len = context.interpreter.stack.len();
         if len >= crate::STACK_LIMIT {
@@ -36,7 +36,7 @@ pub fn push0<WIRE: InterpreterTypes, H: ?Sized>(context: InstructionContext<'_, 
         }
         return;
     }
-    #[cfg(not(all(target_os = "zkvm", feature = "u256-sys")))]
+    #[cfg(not(feature = "u256-sys"))]
     push!(context.interpreter, U256::ZERO);
 }
 
