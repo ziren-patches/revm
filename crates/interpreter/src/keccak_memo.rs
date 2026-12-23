@@ -22,8 +22,9 @@
 //! words a block touches: the entries it used. A static table would be part of the program
 //! image, and the proof handles every word of the image on every block (two rows a word,
 //! one of them in the memory shards at the end), read or not. `sys_alloc_aligned` is the
-//! heap of the zkVM's default allocator; a guest built with another global allocator must
-//! not turn the feature on.
+//! heap of the zkVM's default allocator. The zkVM does not have the function with its
+//! `embedded` allocator, whose heap is the same memory, so a guest with that allocator and
+//! this feature does not link.
 
 use primitives::{B256, U256};
 
