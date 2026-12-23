@@ -14,6 +14,16 @@
 //!
 //! Only inputs of 64 bytes at an address that is a multiple of 4 are looked up; every other
 //! input is hashed directly.
+//!
+//! The table is heap memory that nothing has written, taken on the first lookup from the
+//! zkVM's `sys_alloc_aligned`, which moves the end of the heap and writes nothing. The zkVM
+//! proves that a word outside the input region holds zero until it is written, so the table
+//! starts empty without being cleared, and the proof initializes and finalizes only the
+//! words a block touches: the entries it used. A static table would be part of the program
+//! image, and the proof handles every word of the image on every block (two rows a word,
+//! one of them in the memory shards at the end), read or not. `sys_alloc_aligned` is the
+//! heap of the zkVM's default allocator; a guest built with another global allocator must
+//! not turn the feature on.
 
 use primitives::{B256, U256};
 
@@ -31,15 +41,9 @@ struct Entry {
     word: [u32; 8],
 }
 
-/// A direct-mapped memo of `N` entries, `N` a power of two.
+/// A direct-mapped memo of `N` entries, `N` a power of two, in a table it does not own.
 pub struct KeccakMemo<const N: usize> {
-    entries: [Entry; N],
-}
-
-impl<const N: usize> Default for KeccakMemo<N> {
-    fn default() -> Self {
-        Self::new()
-    }
+    entries: *mut Entry,
 }
 
 /// The digest as the 256-bit number of its big-endian bytes.
@@ -49,16 +53,20 @@ fn word_of(digest: B256) -> U256 {
 }
 
 impl<const N: usize> KeccakMemo<N> {
-    /// An empty memo. All of its bytes are zero, so a static one takes no room in a
-    /// program image.
-    pub const fn new() -> Self {
+    /// The size of the table in bytes.
+    pub const BYTES: usize = N * core::mem::size_of::<Entry>();
+
+    /// A memo in the table at `table`. A table whose bytes are all zero is an empty memo.
+    ///
+    /// # Safety
+    ///
+    /// `table` is a multiple of 4 and points at [`Self::BYTES`] bytes that were all zero
+    /// when the first memo was made in them, that only memos of this `N` have written
+    /// since, and that nothing else reads or writes while this memo is in use.
+    pub const unsafe fn over(table: *mut u8) -> Self {
         assert!(N.is_power_of_two());
         Self {
-            entries: [Entry {
-                used: 0,
-                input: [0; INPUT_WORDS],
-                word: [0; 8],
-            }; N],
+            entries: table.cast(),
         }
     }
 
@@ -89,7 +97,7 @@ impl<const N: usize> KeccakMemo<N> {
             return word_of(hash(input));
         }
         let words = unsafe { &*input.as_ptr().cast::<[u32; INPUT_WORDS]>() };
-        let entry = &mut self.entries[Self::index(words)];
+        let entry = unsafe { &mut *self.entries.add(Self::index(words)) };
         if entry.used != 0 && entry.input == *words {
             return unsafe { core::mem::transmute::<[u32; 8], U256>(entry.word) };
         }
@@ -106,16 +114,32 @@ impl<const N: usize> KeccakMemo<N> {
 const ENTRIES: usize = 8192;
 
 #[cfg(target_os = "zkvm")]
-static mut MEMO: KeccakMemo<ENTRIES> = KeccakMemo::new();
+extern "C" {
+    /// The zkVM's heap: moves the end of the heap up by `bytes` and returns the old end,
+    /// aligned to `align`. It writes nothing.
+    fn sys_alloc_aligned(bytes: usize, align: usize) -> *mut u8;
+}
+
+/// The table of the memo of the `KECCAK256` instruction; null until the first lookup.
+#[cfg(target_os = "zkvm")]
+static mut TABLE: *mut u8 = core::ptr::null_mut();
 
 /// `keccak256(input)` as a stack word, through the memo of the `KECCAK256` instruction.
 ///
-/// The memo is one static table. A zkVM guest has a single thread and the hash function
-/// does not come back here, so the table has one user at a time.
+/// The memo has one table. A zkVM guest has a single thread and the hash function does
+/// not come back here, so the table has one user at a time.
 #[cfg(target_os = "zkvm")]
 #[inline]
 pub fn keccak256_word(input: &[u8]) -> U256 {
-    let memo = unsafe { &mut *core::ptr::addr_of_mut!(MEMO) };
+    if !KeccakMemo::<ENTRIES>::takes(input) {
+        return word_of(primitives::keccak256(input));
+    }
+    let mut memo = unsafe {
+        if TABLE.is_null() {
+            TABLE = sys_alloc_aligned(KeccakMemo::<ENTRIES>::BYTES, 4);
+        }
+        KeccakMemo::<ENTRIES>::over(TABLE)
+    };
     memo.word(input, |bytes| primitives::keccak256(bytes))
 }
 
@@ -173,7 +197,8 @@ mod tests {
                 pool[i][at..at + 4].copy_from_slice(&[7, 7, 7, 7]);
             }
         }
-        let mut memo = std::boxed::Box::new(KeccakMemo::<16>::new());
+        let mut table = std::vec![0u32; KeccakMemo::<16>::BYTES / 4];
+        let mut memo = unsafe { KeccakMemo::<16>::over(table.as_mut_ptr().cast()) };
         let (mut hashed, mut hits) = (0u32, 0u32);
         for _ in 0..20_000 {
             let bytes = &pool[next() as usize % pool.len()];
@@ -201,7 +226,8 @@ mod tests {
     fn an_input_that_differs_in_one_bit_is_hashed() {
         let base: Vec<u8> = (0..INPUT_LEN).map(|i| (i * 37 + 11) as u8).collect();
         for bit in 0..8 * INPUT_LEN {
-            let mut memo = std::boxed::Box::new(KeccakMemo::<1>::new());
+            let mut table = std::vec![0u32; KeccakMemo::<1>::BYTES / 4];
+            let mut memo = unsafe { KeccakMemo::<1>::over(table.as_mut_ptr().cast()) };
             let buffer = place(&base, 0);
             assert_eq!(
                 memo.word(at(&buffer, 0, INPUT_LEN), |b| primitives::keccak256(b)),
