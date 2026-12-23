@@ -51,7 +51,11 @@ pub fn result(code: u32, x: &Limbs, y: &Limbs) -> Limbs {
 /// `x` shifted by `y` bits, left, or right with a zero or sign fill; a shift of 256 or more
 /// leaves only the fill.
 fn shift(x: &Limbs, y: &Limbs, right: bool, signed: bool) -> Limbs {
-    let fill = if signed && x[7] >> 31 == 1 { u32::MAX } else { 0 };
+    let fill = if signed && x[7] >> 31 == 1 {
+        u32::MAX
+    } else {
+        0
+    };
     if y[1..].iter().any(|w| *w != 0) || y[0] >= 256 {
         return [fill; 8];
     }
@@ -136,7 +140,10 @@ fn mul(x: &Limbs, y: &Limbs) -> Limbs {
 
 /// Panics unless `[a, a + a_len)` and `[b, b + b_len)` are apart.
 fn assert_apart(a: usize, a_len: usize, b: usize, b_len: usize) {
-    assert!(a + a_len <= b || b + b_len <= a, "word slots overlap: {a:#x} {b:#x}");
+    assert!(
+        a + a_len <= b || b + b_len <= a,
+        "word slots overlap: {a:#x} {b:#x}"
+    );
 }
 
 /// Panics unless `p` is a slot address the chips take, up to the address range.
@@ -167,7 +174,10 @@ pub unsafe fn call(code: u32, x: *mut u8, y: *const u8) {
         return;
     }
     if !reads_y(code) {
-        assert!(code == NOT || code == ISZERO, "not a one-word call: {code:#x}");
+        assert!(
+            code == NOT || code == ISZERO,
+            "not a one-word call: {code:#x}"
+        );
         xp.write(result(code, &xp.read(), &[0u32; 8]));
         return;
     }
@@ -192,7 +202,10 @@ pub unsafe fn call(code: u32, x: *mut u8, y: *const u8) {
 /// Panics on an argument the chip rejects (the address range apart).
 pub unsafe fn set(x: *mut u8, value: u32) {
     assert_slot(x as usize);
-    assert!(value < ARG_BOUND, "SET value not below the field modulus: {value:#x}");
+    assert!(
+        value < ARG_BOUND,
+        "SET value not below the field modulus: {value:#x}"
+    );
     let mut r = [0u32; 8];
     r[0] = value;
     x.cast::<Limbs>().write(r);
@@ -239,7 +252,11 @@ mod tests {
     /// `op(y, x)` in the arithmetic of `U256`, with the EVM's meaning of each operation.
     fn expected(code: u32, x: U256, y: U256) -> U256 {
         let flag = |b: bool| U256::from(b as u8);
-        let amount = if y < U256::from(256) { Some(y.as_limbs()[0] as usize) } else { None };
+        let amount = if y < U256::from(256) {
+            Some(y.as_limbs()[0] as usize)
+        } else {
+            None
+        };
         match code {
             COPY | SWAP => y,
             REVCOPY => U256::from_be_bytes(y.to_le_bytes::<32>()),
@@ -283,10 +300,18 @@ mod tests {
             for code in codes {
                 let mut slots = [x, y];
                 let p = slots.as_mut_ptr();
-                let second = if reads_y(code) { unsafe { p.add(1).cast::<u8>() } } else { core::ptr::null() };
+                let second = if reads_y(code) {
+                    unsafe { p.add(1).cast::<u8>() }
+                } else {
+                    core::ptr::null()
+                };
                 unsafe { call(code, p.cast(), second) };
                 assert_eq!(slots[0], expected(code, x, y), "{code:#x} {x} {y}");
-                assert_eq!(slots[1], if code == SWAP { x } else { y }, "{code:#x} {x} {y}");
+                assert_eq!(
+                    slots[1],
+                    if code == SWAP { x } else { y },
+                    "{code:#x} {x} {y}"
+                );
                 assert_eq!(limbs(slots[0]), result(code, &limbs(x), &limbs(y)));
             }
             let mut slots = [x, y, U256::ZERO];

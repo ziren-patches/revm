@@ -128,7 +128,10 @@ mod tests {
         let run = |instructions| {
             let ctx = Context::mainnet().with_db(BenchmarkDB::new_bytecode(code.clone()));
             let mut evm = Evm::new(ctx, instructions, EthPrecompiles::default());
-            let tx = TxEnv::builder().kind(TxKind::Call(BENCH_TARGET)).build().unwrap();
+            let tx = TxEnv::builder()
+                .kind(TxKind::Call(BENCH_TARGET))
+                .build()
+                .unwrap();
             let state = evm.transact(tx).unwrap().state;
             state[&BENCH_TARGET].storage[&StorageKey::ZERO].present_value
         };

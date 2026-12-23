@@ -52,7 +52,11 @@ fn div_rem_short(a: &U256, b: &U256, want_rem: bool) -> Option<U256> {
     } else {
         let s = limb.trailing_zeros();
         for i in top..4 {
-            let hi = if i + 1 < 4 && s != 0 { x[i + 1] << (64 - s) } else { 0 };
+            let hi = if i + 1 < 4 && s != 0 {
+                x[i + 1] << (64 - s)
+            } else {
+                0
+            };
             out[i - top] = (x[i] >> s) | hi;
         }
     }
@@ -224,7 +228,11 @@ mod div_rem_short_tests {
     fn operand(state: &mut u64) -> U256 {
         let bits = (next(state) % 257) as usize;
         let random = U256::from_limbs([next(state), next(state), next(state), next(state)]);
-        let value = if bits == 0 { U256::ZERO } else { random >> (256 - bits) };
+        let value = if bits == 0 {
+            U256::ZERO
+        } else {
+            random >> (256 - bits)
+        };
         let power = U256::ONE << ((next(state) % 256) as usize);
         match next(state) % 6 {
             0 => power,
@@ -244,7 +252,11 @@ mod div_rem_short_tests {
                 continue;
             }
             for want_rem in [false, true] {
-                let expected = if want_rem { a.wrapping_rem(b) } else { a.wrapping_div(b) };
+                let expected = if want_rem {
+                    a.wrapping_rem(b)
+                } else {
+                    a.wrapping_div(b)
+                };
                 match div_rem_short(&a, &b, want_rem) {
                     Some(got) => {
                         assert_eq!(got, expected, "{a} {b} {want_rem}");

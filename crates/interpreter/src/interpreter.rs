@@ -376,7 +376,10 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
             self.run_fast(host);
             return self.take_next_action();
         }
-        self.run_plain(const { &crate::instructions::instruction_table::<IW, H>() }, host)
+        self.run_plain(
+            const { &crate::instructions::instruction_table::<IW, H>() },
+            host,
+        )
     }
 }
 
