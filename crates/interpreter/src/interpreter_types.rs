@@ -75,12 +75,24 @@ pub trait Jumps {
     fn pc(&self) -> usize;
     /// Returns instruction opcode.
     fn opcode(&self) -> u8;
+    /// The instruction pointer.
+    #[cfg(feature = "u256-sys")]
+    fn ip(&self) -> *const u8;
+    /// Sets the instruction pointer, which must point into the padded bytecode.
+    #[cfg(feature = "u256-sys")]
+    fn set_ip(&mut self, ip: *const u8);
+    /// The first byte of the bytecode.
+    #[cfg(feature = "u256-sys")]
+    fn code_ptr(&self) -> *const u8;
+    /// The JUMPDEST bitmap and its length in bits; empty when the bytecode has none.
+    #[cfg(feature = "u256-sys")]
+    fn jump_bits(&self) -> (*const u8, usize);
 }
 
 /// Trait for Interpreter memory operations.
 pub trait MemoryTr {
     /// Pointer to the 32 bytes at `memory_offset`, which must be inside the resized memory.
-    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    #[cfg(feature = "u256-sys")]
     fn word_ptr(&mut self, memory_offset: usize) -> *mut u8;
 
     /// Sets memory data at given offset from data with a given data_offset and len.
@@ -172,7 +184,7 @@ pub trait MemoryTr {
 /// Functions needed for Interpreter Stack operations.
 pub trait StackTr {
     /// Pointer to the first stack word; `len()` words are live and the buffer holds the limit.
-    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    #[cfg(feature = "u256-sys")]
     fn as_mut_ptr(&mut self) -> *mut U256;
 
     /// Sets the number of live words.
@@ -180,7 +192,7 @@ pub trait StackTr {
     /// # Safety
     ///
     /// `len` is at most the stack limit and every word below it is initialized.
-    #[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+    #[cfg(feature = "u256-sys")]
     unsafe fn set_len(&mut self, len: usize);
 
     /// Returns stack length.

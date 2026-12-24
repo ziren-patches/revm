@@ -43,7 +43,10 @@ impl<W: InterpreterTypes, H: Host + ?Sized> Instruction<W, H> {
     #[inline]
     pub const fn new(fn_: fn(InstructionContext<'_, H, W>), static_gas: u64) -> Self {
         assert!(static_gas <= u32::MAX as u64, "static gas fits a word");
-        Self { fn_, static_gas: static_gas as u32 }
+        Self {
+            fn_,
+            static_gas: static_gas as u32,
+        }
     }
 
     /// Creates an unknown/invalid instruction.

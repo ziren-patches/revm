@@ -20,6 +20,11 @@ pub type DBBox<'a, E> = Box<dyn Database<Error = E> + Send + 'a>;
 /// This is used to make it easier to use State.
 pub type StateDBBox<'a, E> = State<DBBox<'a, E>>;
 
+/// Slots an account's storage map makes room for at its first entry. A map that grows from
+/// nothing rehashes at 4, 8 and 16 entries; with the room made at once an account that
+/// touches up to this many slots never rehashes.
+const FIRST_STORAGE_SLOTS: usize = 14;
+
 /// State of blockchain
 ///
 /// State clear flag is set inside CacheState and by default it is enabled.
@@ -272,7 +277,13 @@ impl<DB: Database> Database for State<DB> {
         Ok(account
             .account
             .as_mut()
-            .map(|account| match account.storage.entry(index) {
+            .map(|account| {
+                if account.storage.is_empty() {
+                    account.storage.reserve(FIRST_STORAGE_SLOTS);
+                }
+                account.storage.entry(index)
+            })
+            .map(|entry| match entry {
                 hash_map::Entry::Occupied(entry) => Ok(*entry.get()),
                 hash_map::Entry::Vacant(entry) => {
                     // If account was destroyed or account is newly built

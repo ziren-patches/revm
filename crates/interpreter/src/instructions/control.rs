@@ -90,37 +90,56 @@ pub(crate) fn cond_jump<WIRE: InterpreterTypes>(
     interpreter: &mut Interpreter<WIRE>,
     result: bool,
 ) -> bool {
-    let bytes = interpreter.bytecode.read_slice(4);
-    if bytes[0] != opcode::PUSH2
-        || bytes[3] != opcode::JUMPI
-        || interpreter.stack.len() >= STACK_LIMIT
-    {
+    if !cond_jump_follows(interpreter) || interpreter.stack.len() >= STACK_LIMIT {
         return false;
     }
-    let target = ((bytes[1] as usize) << 8) | bytes[2] as usize;
-    if interpreter.gas.record_cost_unsafe(gas::VERYLOW)
-        || interpreter.gas.record_cost_unsafe(gas::HIGH)
-    {
-        interpreter.halt_oog();
+    if cond_jump_charge(interpreter) {
         return true;
     }
     popn!([_result], interpreter, true);
-    if result {
-        jump_to(interpreter, target);
-    } else {
-        interpreter.bytecode.relative_jump(4);
-    }
+    cond_jump_branch(interpreter, result);
     true
 }
 
-/// Whether [`cond_jump`] would take the fused branch for the opcodes that follow.
-#[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+/// Whether the next opcodes are PUSH2 and JUMPI.  The padding past the end of
+/// the bytecode covers the operand of a PUSH2 and the opcode after it, but not
+/// always three bytes after another last opcode, so the fourth byte is read
+/// only behind a PUSH2.
 #[inline(always)]
 pub(crate) fn cond_jump_follows<WIRE: InterpreterTypes>(
     interpreter: &mut Interpreter<WIRE>,
 ) -> bool {
-    let bytes = interpreter.bytecode.read_slice(4);
-    bytes[0] == opcode::PUSH2 && bytes[3] == opcode::JUMPI && interpreter.stack.len() < STACK_LIMIT
+    interpreter.bytecode.read_slice(1)[0] == opcode::PUSH2
+        && interpreter.bytecode.read_slice(4)[3] == opcode::JUMPI
+}
+
+/// Charges PUSH2 and JUMPI (3 and 10) in one step: the frame halts out of
+/// gas exactly when one of the two charges would have.  Returns `true`,
+/// having halted, when the gas does not cover them.
+#[inline(always)]
+pub(crate) fn cond_jump_charge<WIRE: InterpreterTypes>(
+    interpreter: &mut Interpreter<WIRE>,
+) -> bool {
+    if interpreter.gas.record_cost_unsafe(gas::VERYLOW + gas::HIGH) {
+        interpreter.halt_oog();
+        return true;
+    }
+    false
+}
+
+/// The branch of a fused PUSH2 and JUMPI at the instruction pointer.
+#[inline(always)]
+pub(crate) fn cond_jump_branch<WIRE: InterpreterTypes>(
+    interpreter: &mut Interpreter<WIRE>,
+    result: bool,
+) {
+    if result {
+        let bytes = interpreter.bytecode.read_slice(3);
+        let target = ((bytes[1] as usize) << 8) | bytes[2] as usize;
+        jump_to(interpreter, target);
+    } else {
+        interpreter.bytecode.relative_jump(4);
+    }
 }
 
 /// Internal helper function for jump operations.

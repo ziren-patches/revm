@@ -2,6 +2,8 @@
 
 /// Extended bytecode functionality.
 pub mod ext_bytecode;
+#[cfg(feature = "fast-loop")]
+mod fast;
 mod input;
 mod loop_control;
 mod return_data;
@@ -284,6 +286,8 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
         instruction_table: &InstructionTable<IW, H>,
         host: &mut H,
     ) {
+        #[cfg(feature = "op-count")]
+        crate::op_count::add(1);
         // Get current opcode.
         let opcode = self.bytecode.opcode();
 
@@ -314,6 +318,8 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
         instruction_table: &InstructionTable<IW, H>,
         host: &mut H,
     ) {
+        #[cfg(feature = "op-count")]
+        crate::op_count::add(1);
         let opcode = self.bytecode.opcode();
         self.bytecode.relative_jump(1);
         let instruction = unsafe { instruction_table.get_unchecked(opcode as usize) };
@@ -355,6 +361,44 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
             self.step(instruction_table, host);
         }
         self.take_next_action()
+    }
+}
+
+impl<IW: InterpreterTypes> Interpreter<IW> {
+    /// Whether a test has turned the in-line loop off (feature `op-count`).
+    #[cfg(all(feature = "fast-loop", feature = "op-count"))]
+    #[inline]
+    fn plain_only() -> bool {
+        crate::op_count::plain_only()
+    }
+
+    /// Whether a test has turned the in-line loop off: never, without the feature `op-count`.
+    #[cfg(all(feature = "fast-loop", not(feature = "op-count")))]
+    #[inline(always)]
+    const fn plain_only() -> bool {
+        false
+    }
+
+    /// Executes the interpreter until it returns or stops, with the instructions of the
+    /// mainnet table, [`crate::instructions::instruction_table`]: the result is that of
+    /// [`Self::run_plain`] with that table.
+    ///
+    /// With the feature `fast-loop`, a frame of Shanghai or later whose remaining gas is
+    /// below `2^32` runs in a loop that has the frequent opcodes in line.
+    #[inline]
+    pub fn run_mainnet<H: Host>(&mut self, host: &mut H) -> InterpreterAction {
+        #[cfg(feature = "fast-loop")]
+        if self.gas.remaining() >> 32 == 0
+            && self.runtime_flag.spec_id().is_enabled_in(SpecId::SHANGHAI)
+            && !Self::plain_only()
+        {
+            self.run_fast(host);
+            return self.take_next_action();
+        }
+        self.run_plain(
+            const { &crate::instructions::instruction_table::<IW, H>() },
+            host,
+        )
     }
 }
 

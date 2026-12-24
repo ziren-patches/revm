@@ -4,7 +4,7 @@
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(
-    all(target_os = "zkvm", feature = "u256-sys"),
+    all(feature = "u256-sys", target_os = "zkvm"),
     feature(asm_experimental_arch)
 )]
 
@@ -28,8 +28,12 @@ pub mod interpreter;
 pub mod interpreter_action;
 /// Type traits and definitions for interpreter customization.
 pub mod interpreter_types;
-/// 256-bit word operations as zkVM calls.
-#[cfg(all(target_os = "zkvm", feature = "u256-sys"))]
+#[cfg(feature = "keccak-memo")]
+pub mod keccak_memo;
+#[cfg(feature = "op-count")]
+pub mod op_count;
+/// 256-bit word operations as zkVM calls, or in software off the zkVM.
+#[cfg(feature = "u256-sys")]
 pub mod u256_sys;
 
 // Reexport primary types.
