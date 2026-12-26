@@ -267,6 +267,21 @@ unsafe fn set_word(w: *mut U256, value: u32) {
 
 /// Sets the word to the big-endian number in the `N` bytes at `bytes`, `N <= 32`.
 ///
+/// The word `CALLDATALOAD` reads at `offset` when fewer than 32 bytes of the input are left
+/// there: the bytes that are, then zeros.
+///
+/// # Safety
+///
+/// `input` must point at `len` readable bytes.
+#[cold]
+unsafe fn word_past_end(input: *const u8, len: usize, offset: usize) -> U256 {
+    let mut word = [0u8; 32];
+    if offset < len {
+        core::ptr::copy_nonoverlapping(input.add(offset), word.as_mut_ptr(), len - offset);
+    }
+    U256::from_be_bytes(word)
+}
+
 /// # Safety
 ///
 /// `w` must point at a writable word and `bytes` at `N` readable bytes.
@@ -324,8 +339,10 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
     /// what the table's `MSTORE` does after its static gas, in the same order: it takes the
     /// two words off the stack, pays for the expansion with [`resize_memory`] (halting as
     /// the table's instruction does when the gas does not cover it) and stores the word.
-    /// `MSTORE8` writes inside the paid
-    /// memory only; `CALLDATALOAD` reads a word that lies wholly inside the input.
+    /// `MLOAD` and `MSTORE` inside the paid memory take the word call when the word is
+    /// word-aligned and four unaligned word accesses when it is not. `MSTORE8` writes inside
+    /// the paid memory only; `CALLDATALOAD` reads the bytes the input holds from its offset,
+    /// then zeros, for an offset below `2^32`.
     ///
     /// # Safety
     ///
@@ -703,11 +720,12 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
                                 break 'table;
                             }
                             let word = self.memory.word_ptr(offset);
-                            if word as usize % 4 != 0 {
-                                break 'table;
-                            }
                             gas -= VERYLOW;
-                            sys::call(sys::REVCOPY, top.cast(), word);
+                            if word as usize % 4 == 0 {
+                                sys::call(sys::REVCOPY, top.cast(), word);
+                            } else {
+                                *top = self.memory.get_u256(offset);
+                            }
                         }
                         code::MSTORE => {
                             if gas < VERYLOW || len < 2 {
@@ -739,12 +757,13 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
                                 continue 'run;
                             }
                             let word = self.memory.word_ptr(offset);
-                            if word as usize % 4 != 0 {
-                                break 'table;
-                            }
                             gas -= VERYLOW;
                             len -= 2;
-                            sys::call(sys::REVCOPY, word, p.add(len).cast());
+                            if word as usize % 4 == 0 {
+                                sys::call(sys::REVCOPY, word, p.add(len).cast());
+                            } else {
+                                self.memory.set_u256(offset, *p.add(len));
+                            }
                         }
                         code::MSTORE8 => {
                             if gas < VERYLOW || len < 2 {
@@ -765,19 +784,21 @@ impl<IW: InterpreterTypes> Interpreter<IW> {
                             }
                             let top = p.add(len - 1);
                             let offset = *top.cast::<u32>() as usize;
-                            let input = self.input.input();
-                            if !fits_word(top) || offset.saturating_add(32) > input.len() {
+                            if !fits_word(top) {
                                 break 'table;
                             }
                             gas -= VERYLOW;
-                            match input {
-                                CallInput::Bytes(bytes) => {
-                                    set_word_be::<32>(top, bytes.as_ptr().add(offset));
-                                }
+                            let (input, input_len) = match self.input.input() {
+                                CallInput::Bytes(bytes) => (bytes.as_ptr(), bytes.len()),
                                 CallInput::SharedBuffer(range) => {
                                     let bytes = self.memory.global_slice(range.clone());
-                                    set_word_be::<32>(top, bytes.as_ptr().add(offset));
+                                    (bytes.as_ptr(), bytes.len())
                                 }
+                            };
+                            if offset.saturating_add(32) <= input_len {
+                                set_word_be::<32>(top, input.add(offset));
+                            } else {
+                                *top = word_past_end(input, input_len, offset);
                             }
                         }
                         0x00 | 0x04 | 0x05 | 0x06 | 0x07 | 0x08 | 0x09 | 0x0a | 0x0c | 0x0d
